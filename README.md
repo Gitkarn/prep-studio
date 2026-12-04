@@ -1,6 +1,6 @@
 # prep-studio
 
-스킬을 한 단계씩 쌓아 **원본 파일 → 전처리된 표 데이터**를 만드는 로컬 웹 앱입니다. 도메인(CPU 시계열, 로그, 센서 …)을 가정하지 않고, 컬럼 이름도 코드에 하드코딩하지 않습니다. 엔진은 [DuckDB](https://duckdb.org)라서 행·컬럼이 많은 파일도 로컬에서 병렬로 처리합니다.
+스킬을 한 단계씩 쌓아 **원본 파일 → 전처리된 표 데이터**를 만드는 로컬 웹 앱입니다. 도메인(시계열, 로그, 센서 …)을 가정하지 않고, 컬럼 이름도 코드에 하드코딩하지 않습니다. 엔진은 [DuckDB](https://duckdb.org)라서 행·컬럼이 많은 파일도 로컬에서 병렬로 처리합니다.
 
 - 입력: csv · tsv · parquet · json/ndjson · log
 - 결과: 단계마다 parquet 캐시 → 원하는 단계를 parquet/csv로 내보내기 (분석·저장·후속 처리용)
@@ -119,7 +119,7 @@ workspace/
 python examples/make_sample_data.py /tmp/prep-demo       # ,, 헤더 · 단위 값 · 1ms 시계열 · ndjson · 컬럼이 다른 파일
 ```
 
-앱에서 `cpu_a.csv`를 추가하고 `examples/pipelines/clean_basic.json`을 가져온 뒤, `일괄 적용`에 `/tmp/prep-demo/cpu_*.csv`를 넣으면 `cpu_bad.csv`만 사전 검사에서 실패(컬럼 `freq` 없음)로 표시됩니다. `resample_100us.json`은 1ms 시계열을 100us로 균등 분할(`spread_even`)하며 합계가 보존됩니다.
+앱에서 `sample_a.csv`를 추가하고 `examples/pipelines/clean_basic.json`을 가져온 뒤, `일괄 적용`에 `/tmp/prep-demo/sample_*.csv`를 넣으면 `sample_bad.csv`만 사전 검사에서 실패(컬럼 `speed` 없음)로 표시됩니다. `resample_100us.json`은 1ms 시계열을 100us로 균등 분할(`spread_even`)하며 합계가 보존됩니다.
 
 ## 보안
 

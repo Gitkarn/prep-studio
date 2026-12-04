@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import shutil
 import time
@@ -41,9 +42,19 @@ class Workspace:
         return self.settings
 
     def save_settings(self, **changes) -> Settings:
+        clean = {}
         for k, v in changes.items():
-            if k in Settings.__dataclass_fields__:
-                setattr(self.settings, k, v)
+            if k not in Settings.__dataclass_fields__:
+                continue
+            if k in ("sample_rows", "preview_rows") and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+                raise ValueError(f"{k}는 1 이상의 정수여야 합니다")
+            if k == "max_workers" and v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+                raise ValueError("max_workers는 1 이상의 정수이거나 비워 두어야 합니다")
+            if k == "memory_limit" and v is not None and not (isinstance(v, str) and re.fullmatch(r"\d+(\.\d+)?\s?([KMGT]i?B)", v.strip(), re.I)):
+                raise ValueError("memory_limit는 '2GB', '512MiB' 같은 형식이어야 합니다")
+            clean[k] = v.strip() if isinstance(v, str) else v
+        for k, v in clean.items():
+            setattr(self.settings, k, v)
         write_json(self.root / "settings.json", asdict(self.settings))
         return self.settings
 

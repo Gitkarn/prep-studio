@@ -53,3 +53,12 @@ def test_export_meta_contents_and_csv(ws, reg, cfg, mk, write_csv, tmp_path):
     assert meta["source"]["size"] == src.stat().st_size and meta["source"]["path"] == str(src)
     assert meta["pipeline"]["steps"][0]["skill"] == "addcol"
     assert [s["rows"] for s in meta["steps"]] == [2, 2] and meta["steps"][1]["skill_version"] == 1
+
+
+@pytest.mark.parametrize("bad", ["../x", "a/b", "..\\x", "..", "/abs/x"])
+def test_export_name_cannot_escape_output_dir(ws, reg, cfg, mk, write_csv, bad):
+    ds, src, out = full_run(ws, reg, cfg, mk, write_csv)
+    before = sorted(p.name for p in src.parent.iterdir())
+    with pytest.raises(ValueError, match="이름"):
+        export_step(ws, ds, out[-1].step_id, "parquet", None, bad)
+    assert sorted(p.name for p in src.parent.iterdir()) == before

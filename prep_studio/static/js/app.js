@@ -190,7 +190,7 @@ async function init() {
   };
   document.getElementById("btn-mode").onclick = () => { S.mode = S.mode === "sample" ? "full" : "sample"; refreshStatus(); if (S.mode === "sample") runNow("sample"); };
   document.getElementById("btn-run").onclick = () => runNow(S.mode);
-  document.getElementById("btn-reload-skills").onclick = async () => { await loadSkills(); toast("스킬을 다시 읽었습니다"); };
+  document.getElementById("btn-reload-skills").onclick = async () => { try { await loadSkills(true); toast("스킬을 다시 읽었습니다"); } catch (e) { toast(e.message); } };
   const cards = document.getElementById("cards");
   cards.ondragover = (e) => { if (e.dataTransfer.types.includes("text/prep-skill")) e.preventDefault(); };
   cards.ondrop = (e) => {
@@ -204,8 +204,8 @@ async function init() {
   await loadSkills();
   await reloadDatasets();
 }
-async function loadSkills() {
-  const r = await get("/skills");
+async function loadSkills(reload = false) {
+  const r = reload ? await post("/skills/reload") : await get("/skills");
   S.skills = r.skills; S.skillById = Object.fromEntries(r.skills.map((s) => [s.id, s]));
   renderPanel(ctx);
   if (Object.keys(r.errors).length) toast("불러오지 못한 스킬: " + Object.keys(r.errors).join(", "));

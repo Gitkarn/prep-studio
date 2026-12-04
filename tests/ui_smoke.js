@@ -27,6 +27,17 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.goto(`http://127.0.0.1:${PORT}/`);
     await page.waitForSelector('.card[data-step-id="load-auto"].status-ok');
     assert(await page.locator("#cards .card").count() === 2, "raw + 자동 load 카드");
+    assert(await page.locator("#skill-list .skill-item").count() === 23, "스킬 패널 23개");
+    await page.fill("#skill-search", "pivot-melt");
+    assert(await page.locator("#skill-list .skill-item:visible").count() === 1, "검색이 1개로 좁힘");
+    await page.fill("#skill-search", "");
+    // 사용자 스킬 폴더에 파일을 두고 '스킬 새로고침' → 서버 재시작 없이 목록에 나타난다
+    fs.mkdirSync(path.join(home, "ws", "skills"), { recursive: true });
+    fs.writeFileSync(path.join(home, "ws", "skills", "mine.py"),
+      "from prep_studio.skills.base import Skill\nclass S(Skill):\n    id='mine'; name='내 스킬'; category='정리'; kind='table'; version=1\nSKILL=S()\n");
+    await page.click("#btn-reload-skills");
+    await page.waitForFunction(() => document.querySelectorAll("#skill-list .skill-item").length === 24);
+    assert(true, "스킬 새로고침으로 사용자 스킬 표시");
     await page.locator("#skill-list").getByText("단위 문자열", { exact: false }).first().click();
     await page.waitForSelector('.card[data-step-id="s0"]');
     await page.locator('.card[data-step-id="s0"] label[data-name="freq"] input').check();

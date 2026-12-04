@@ -279,7 +279,10 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     @app.put("/api/settings")
     def put_settings(body: dict):
-        return ws.save_settings(**body).__dict__
+        try:
+            return ws.save_settings(**body).__dict__
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.post("/api/settings")
     def post_settings(body: dict | None = None):

@@ -1,3 +1,4 @@
+[hidden] { display:none !important; }
 :root { --bg:#14161a; --panel:#1b1e24; --card:#20242b; --line:#2d323b; --text:#e6e8eb; --dim:#9099a6; --accent:#5aa2ff;
   --ok:#3ecf8e; --err:#ff6b6b; --run:#5aa2ff; --stale:#d7b64a; --muted:#6b7480; --add:#2b6b4a; --chg:#7a5c1e; font-size:14px; }
 [data-theme="light"] { --bg:#f4f5f7; --panel:#fff; --card:#fff; --line:#d9dde3; --text:#1d2128; --dim:#5d6672; --accent:#1f6feb;

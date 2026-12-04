@@ -54,17 +54,17 @@ def test_examples_run_end_to_end(jm, tmp_path):
     ws, m = jm
     f = load_make()(tmp_path / "data")
 
-    # 1) clean_basic를 3개 파일에 일괄 적용: cpu_bad만 실패
-    src = ws.create_dataset(f["cpu_a"])
+    # 1) clean_basic를 3개 파일에 일괄 적용: sample_bad만 실패
+    src = ws.create_dataset(f["sample_a"])
     ws.save_pipeline(src["id"], pipeline("clean_basic"))
-    b = wait(m, m.submit_batch(src["id"], [str(f["cpu_a"]), str(f["cpu_b"]), str(f["cpu_bad"])], "copy_run"))
+    b = wait(m, m.submit_batch(src["id"], [str(f["sample_a"]), str(f["sample_b"]), str(f["sample_bad"])], "copy_run"))
     kids = [m.get(c) for c in b["children"]]
     by_name = {ws.get_dataset(k["dataset_id"])["name"]: k for k in kids}
-    assert {n: k["status"] for n, k in by_name.items()} == {"cpu_a.csv": "done", "cpu_b.csv": "done", "cpu_bad.csv": "error"}
-    assert "freq" in by_name["cpu_bad.csv"]["error"]
-    a = rows(by_name["cpu_a.csv"]["outputs"][0])
+    assert {n: k["status"] for n, k in by_name.items()} == {"sample_a.csv": "done", "sample_b.csv": "done", "sample_bad.csv": "error"}
+    assert "speed" in by_name["sample_bad.csv"]["error"]
+    a = rows(by_name["sample_a.csv"]["outputs"][0])
     assert [r[1] for r in a] == [1_600_000.0, 1_700_000.0, 1_800_000.0] and [r[2] for r in a] == [0.0, 0.5, 1.0]
-    assert [r[1] for r in rows(by_name["cpu_b.csv"]["outputs"][0])] == [900_000.0, 1_200_000.0]
+    assert [r[1] for r in rows(by_name["sample_b.csv"]["outputs"][0])] == [900_000.0, 1_200_000.0]
 
     # 2) 1ms → 100us 균등 분할: 행은 10배, 합계는 보존
     ds = ws.create_dataset(f["ts_1ms"])

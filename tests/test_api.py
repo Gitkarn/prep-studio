@@ -126,3 +126,27 @@ def test_rejects_foreign_host_and_origin(client):
     assert client.get("/api/skills", headers={"Host": "evil.example.com"}).status_code == 403
     assert client.post("/api/settings", headers={"Origin": "http://evil.example.com"}).status_code == 403
     assert client.get("/api/skills", headers={"Origin": "http://127.0.0.1:8000"}).status_code == 200
+
+
+@pytest.mark.parametrize("body", [{"sample_rows": "abc"}, {"sample_rows": 0}, {"preview_rows": -5},
+                                  {"max_workers": 0}, {"memory_limit": "lots"}, {"sample_rows": True}])
+def test_settings_reject_bad_values(client, body):
+    before = client.get("/api/settings").json()
+    r = client.put("/api/settings", json=body)
+    assert r.status_code == 400 and r.json()["detail"]
+    assert client.get("/api/settings").json() == before
+
+
+def test_settings_accept_valid_values(client):
+    r = client.put("/api/settings", json={"sample_rows": 500, "memory_limit": "2GB", "max_workers": 2})
+    assert r.status_code == 200 and r.json()["sample_rows"] == 500 and r.json()["memory_limit"] == "2GB"
+    assert client.put("/api/settings", json={"memory_limit": None, "max_workers": None}).status_code == 200
+
+
+def test_skills_reload_picks_up_new_user_skill(client, tmp_home):
+    n = len(client.get("/api/skills").json()["skills"])
+    (tmp_home / "skills").mkdir(exist_ok=True)
+    (tmp_home / "skills" / "mine.py").write_text(
+        "from prep_studio.skills.base import Skill\nclass S(Skill):\n    id='mine'; name='m'; category='정리'; kind='table'; version=1\nSKILL=S()\n")
+    assert len(client.get("/api/skills").json()["skills"]) == n
+    assert len(client.post("/api/skills/reload").json()["skills"]) == n + 1

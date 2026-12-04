@@ -85,3 +85,8 @@ def test_stale_running_job_marked_error_on_restart(ws, reg):
         assert m.get("old")["status"] == "error"
     finally:
         m.shutdown()
+
+
+def test_max_workers_setting_applies_without_restart(jm, ws):
+    ws.save_settings(max_workers=3)
+    assert jm.cap["batch"] == 3 and jm.cap["interactive"] == 1

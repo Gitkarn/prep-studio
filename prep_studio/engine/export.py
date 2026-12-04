@@ -38,6 +38,8 @@ def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Pat
         raise ValueError(f"단계 '{step_id}'의 표 결과가 없습니다")
     if not Path(step["out_path"]).exists():
         raise ValueError("캐시가 삭제되었습니다. 다시 실행하세요")
+    if name is not None and (name in ("", ".", "..") or re.search(r"[\\/]", name)):
+        raise ValueError("내보내기 이름에는 경로 구분자나 '..'를 쓸 수 없습니다 (폴더는 '폴더' 칸에 입력)")
     out_dir = Path(dir) if dir else ws.outputs_dir / re.sub(r"[\\/]", "_", ds["name"])
     if out_dir.resolve() == src.resolve().parent:
         raise ValueError("원본 파일이 있는 폴더에는 내보낼 수 없습니다")

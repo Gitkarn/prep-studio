@@ -11,12 +11,12 @@ def make(out: Path) -> dict[str, Path]:
     out.mkdir(parents=True, exist_ok=True)
     files = {
         # 헤더에 ',,' 가 섞이고 값에 단위가 붙은 파일 (clean_basic 대상)
-        "cpu_a": ("cpu_a.csv", "ts,,freq,,temp\n0,1600KHz,40.0\n1,1700KHz,50.0\n2,1800KHz,60.0\n"),
-        "cpu_b": ("cpu_b.csv", "ts,,freq,,temp\n0,900KHz,30.0\n1,1.2MHz,35.0\n"),
-        # freq 컬럼이 없는 파일: 같은 파이프라인을 적용하면 이 파일만 실패해야 한다
-        "cpu_bad": ("cpu_bad.csv", "ts,temp\n0,30.0\n1,35.0\n"),
-        # 1ms 간격 시계열 (resample_100us 대상): power 합계는 리샘플 후에도 보존된다
-        "ts_1ms": ("ts_1ms.csv", "ts_ms,power\n0,10\n1,20\n2,30\n3,40\n4,50\n"),
+        "sample_a": ("sample_a.csv", "ts,,speed,,level\n0,1600KHz,40.0\n1,1700KHz,50.0\n2,1800KHz,60.0\n"),
+        "sample_b": ("sample_b.csv", "ts,,speed,,level\n0,900KHz,30.0\n1,1.2MHz,35.0\n"),
+        # speed 컬럼이 없는 파일: 같은 파이프라인을 적용하면 이 파일만 실패해야 한다
+        "sample_bad": ("sample_bad.csv", "ts,level\n0,30.0\n1,35.0\n"),
+        # 1ms 간격 시계열 (resample_100us 대상): amount 합계는 리샘플 후에도 보존된다
+        "ts_1ms": ("ts_1ms.csv", "ts_ms,amount\n0,10\n1,20\n2,30\n3,40\n4,50\n"),
     }
     paths = {}
     for key, (name, text) in files.items():

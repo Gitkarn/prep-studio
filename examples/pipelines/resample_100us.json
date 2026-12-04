@@ -2,6 +2,6 @@
   "version": 1,
   "steps": [
     {"id": "s0", "skill": "resample", "params": {"time_column": "ts_ms", "time_unit": "ms", "source_step": "1ms", "target_step": "100us",
-      "fills": [{"column": "power", "mode": "spread_even"}]}, "enabled": true}
+      "fills": [{"column": "amount", "mode": "spread_even"}]}, "enabled": true}
   ]
 }

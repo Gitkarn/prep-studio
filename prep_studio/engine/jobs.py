@@ -60,8 +60,6 @@ class JobManager:
     def __init__(self, ws: Workspace, reg: Registry, cores: int | None = None, ram_bytes: int | None = None):
         self.ws, self.reg = ws, reg
         self.cores, self.ram = cores or os.cpu_count() or 1, ram_bytes or _total_ram()
-        workers = ws.settings.max_workers or max(1, self.cores // 4)
-        self.cap = {"interactive": 1, "batch": workers}  # 편집(샘플) 슬롯은 일괄 실행과 분리
         self._q = {"interactive": deque(), "batch": deque()}
         self._running: dict[str, tuple[str, multiprocessing.Process]] = {}
         self._lock, self._stop = threading.RLock(), threading.Event()
@@ -73,6 +71,10 @@ class JobManager:
                 write_json(f, j)
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+
+    @property
+    def cap(self) -> dict:  # 설정이 바뀌면 재시작 없이 반영. 편집(샘플) 슬롯은 일괄 실행과 분리
+        return {"interactive": 1, "batch": self.ws.settings.max_workers or max(1, self.cores // 4)}
 
     # ---- job 파일
     def _file(self, id: str) -> Path:
@@ -101,7 +103,7 @@ class JobManager:
     def submit_run(self, dataset_id: str, mode: str = "sample", *, export: bool = False, parent: str | None = None,
                    n_files: int = 1) -> str:
         j = self._new("run", dataset_id=dataset_id, mode=mode, parent=parent)
-        _, cfg = compute_resources(self.cores, self.ram, n_files)
+        _, cfg = compute_resources(self.cores, self.ram, n_files, self.ws.settings.memory_limit)
         cfg = dataclasses.replace(cfg, temp_dir=str(self.ws.tmp_dir / j["id"]))
         lane = "interactive" if mode == "sample" and parent is None else "batch"
         with self._lock:
@@ -111,7 +113,7 @@ class JobManager:
     def preflight(self, source_dataset_id: str, targets: list[str]) -> list[dict]:
         from .resources import connect
         pl, res = self.ws.load_pipeline(source_dataset_id), []
-        _, cfg = compute_resources(self.cores, self.ram, 1)
+        _, cfg = compute_resources(self.cores, self.ram, 1, self.ws.settings.memory_limit)
         cfg = dataclasses.replace(cfg, temp_dir=str(self.ws.tmp_dir / "preflight"), threads=2)
         for path in self._expand(targets):
             tmp = self.ws.create_dataset(Path(path), name="__preflight__")
