@@ -45,3 +45,19 @@ def is_integer(t: str) -> bool:
 
 def partition_sql(cols) -> str:
     return f"PARTITION BY {qi_list(cols)} " if cols else ""
+
+
+def reader(path: str) -> str:
+    """확장자에 맞는 DuckDB reader 식 (와일드카드 가능)."""
+    from prep_studio.engine.sqlutil import qs
+    ext = Path(path).suffix.lower()
+    if ext in (".parquet", ".pq"):
+        return f"read_parquet({qs(path)}, union_by_name=true)"
+    if ext in (".json", ".ndjson"):
+        return f"read_json_auto({qs(path)}, union_by_name=true)"
+    return f"read_csv({qs(path)}, header=true, union_by_name=true)"
+
+
+def check_files(path: str) -> str | None:
+    import glob
+    return None if glob.glob(path) else f"파일이 없습니다: {path}"

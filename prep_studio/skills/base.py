@@ -8,7 +8,7 @@ Schema = list[tuple[str, str]]  # (컬럼명, DuckDB 타입)
 @dataclass
 class Param:
     name: str
-    type: str  # str,int,float,bool,enum,column,columns,regex,expr,path,list
+    type: str  # str,int,float,bool,enum,column,columns,strs,regex,expr,path,list
     label: str = ""
     default: Any = None
     help: str = ""
