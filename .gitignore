@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+workspace/
+.env
+.omc/
+.superpowers/
+*:Zone.Identifier
+node_modules/
+.pytest_cache/
