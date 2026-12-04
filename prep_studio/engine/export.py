@@ -60,7 +60,7 @@ def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Pat
     st = src.stat()
     info = {
         "data_file": data.name, "dataset": ds["name"], "step_id": step_id,
-        "pipeline": json.loads(ws.load_pipeline(dataset_id).to_json()),
+        "pipeline": res.get("pipeline") or json.loads(ws.load_pipeline(dataset_id).to_json()),
         "source": {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns},
         "steps": [{"id": s["step_id"], "skill": s.get("skill"), "skill_version": s.get("skill_version"), "status": s["status"],
                    "rows": s["rows"], "columns": len(s["columns"]), "warnings": s["warnings"]} for s in res["steps"]],

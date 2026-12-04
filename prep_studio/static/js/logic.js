@@ -72,3 +72,8 @@ export function moveStep(steps, kindOf, idx, delta) {
   for (let i = 1; i < out.length; i++) if (RANK[kindOf(out[i].skill)] < RANK[kindOf(out[i - 1].skill)]) return null;
   return out;
 }
+
+// 카드 폼을 다시 그려야 하는지 판단하는 서명: 데이터셋·스킬·파라미터·입력 스키마 중 하나라도 다르면 달라진다
+export function formSig(datasetId, it) {
+  return JSON.stringify([datasetId, it.step?.skill ?? null, it.step?.params ?? null, it.schemaIn ?? null, !!it.implicit]);
+}

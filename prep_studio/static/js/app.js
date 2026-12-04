@@ -63,15 +63,26 @@ export function refreshStatus() {
 function renderStructure() { renderCards(ctx); refreshStatus(); observeCards(); }
 
 // ---- 파이프라인 편집
-let putTimer;
+// 저장은 500ms 디바운스한다. 예약 시점의 데이터셋 id와 파이프라인 사본을 잡아 두므로 탭을 바꿔도 다른 데이터셋에 덮어쓰지 않고,
+// 탭 전환·실행 직전에는 flushPending()으로 대기 중인 저장을 먼저 끝낸다.
+let putTimer, pending = null;
+function schedulePut() {
+  clearTimeout(putTimer);
+  pending = { id: S.active, body: structuredClone(S.pipeline) };
+  putTimer = setTimeout(() => flushPending(), 500);
+}
+export async function flushPending({ run = true } = {}) {
+  clearTimeout(putTimer);
+  const p = pending; pending = null;
+  if (!p) return true;
+  try { await put(`/datasets/${p.id}/pipeline`, p.body); } catch (e) { toast(e.message); return false; }
+  if (p.id === S.active) { refreshStatus(); if (run && S.mode === "sample") runNow("sample"); }
+  return true;
+}
 function commit() {
   S.dirty = true; S.editSeq++;
   renderStructure();
-  clearTimeout(putTimer);
-  putTimer = setTimeout(async () => {
-    try { await put(`/datasets/${S.active}/pipeline`, S.pipeline); } catch (e) { toast(e.message); return; }
-    if (S.mode === "sample") runNow("sample");
-  }, 500);
+  schedulePut();
 }
 const stepIdx = (id) => S.pipeline.steps.findIndex((s) => s.id === id);
 
@@ -105,12 +116,7 @@ ctx.actions.setParam = (id, name, value) => {
   }
   if (value === undefined) delete st.params[name]; else st.params[name] = value;
   S.dirty = true; S.editSeq++;
-  clearTimeout(putTimer);
-  putTimer = setTimeout(async () => {  // 폼은 다시 그리지 않는다 (입력 포커스 유지)
-    try { await put(`/datasets/${S.active}/pipeline`, S.pipeline); } catch (e) { toast(e.message); return; }
-    refreshStatus();
-    if (S.mode === "sample") runNow("sample");
-  }, 500);
+  schedulePut();  // 폼은 다시 그리지 않는다 (입력 포커스 유지)
   refreshStatus();
 };
 ctx.actions.select = (id, scroll) => {
@@ -121,25 +127,35 @@ ctx.actions.select = (id, scroll) => {
 };
 
 // ---- 실행
+const running = new Set(), rerun = new Map();  // 데이터셋별로 진행 중인 실행 / 끝난 뒤 다시 돌릴 모드
 export async function runNow(mode) {
   if (!S.active) return;
-  if (S.running) { S.rerun = mode; return; }
-  S.running = true;
-  const seq = S.editSeq;
+  const id = S.active;
+  if (running.has(id)) { rerun.set(id, mode); return; }
+  running.add(id);
+  const seq = S.editSeq, here = () => S.active === id;  // 실행 중 탭을 바꿔도 다른 데이터셋 화면을 건드리지 않는다
   try {
-    const { job_id } = await post(`/datasets/${S.active}/run`, { mode });
-    S.job = { status: "queued", steps: [] }; refreshStatus();
+    await flushPending({ run: false });  // 방금 한 편집이 아직 저장 전이면 먼저 저장
+    const { job_id } = await post(`/datasets/${id}/run`, { mode });
+    if (here()) { S.job = { status: "queued", steps: [] }; refreshStatus(); }
     let j;
     for (;;) {
-      j = await get(`/jobs/${job_id}`); S.job = j; refreshStatus();
+      j = await get(`/jobs/${job_id}`);
+      if (here()) { S.job = j; refreshStatus(); }
       if (["done", "error", "cancelled"].includes(j.status)) break;
       await sleep(400);
     }
-    S.outcomes = (await get(`/datasets/${S.active}`)).outcomes;
-    S.dirty = S.editSeq !== seq;
+    if (here()) {
+      S.outcomes = (await get(`/datasets/${id}`)).outcomes;
+      S.dirty = S.editSeq !== seq;
+    }
     if (j.status === "error" && j.error) toast(`오류: ${j.error}`);
   } catch (e) { toast(e.message); }
-  finally { S.running = false; S.job = null; refreshStatus(); if (S.rerun) { const m = S.rerun; S.rerun = null; runNow(m); } }
+  finally {
+    running.delete(id);
+    if (here()) { S.job = null; refreshStatus(); }
+    if (rerun.has(id)) { const m = rerun.get(id); rerun.delete(id); if (here()) runNow(m); }
+  }
 }
 
 // ---- 데이터셋
@@ -155,9 +171,11 @@ function renderTabs() {
   }
 }
 export async function loadDataset(id, { forceRun = false } = {}) {
+  await flushPending({ run: false });  // 떠나는 데이터셋의 대기 중 편집을 잃지 않는다
   const d = await get(`/datasets/${id}`);
   S.active = id; S.dataset = d.dataset; S.linked = d.linked; S.pipeline = d.pipeline; S.outcomes = d.outcomes;
   S.selected = null; S.dirty = false; S.job = null;
+  document.getElementById("cards").replaceChildren();  // 카드·폼은 데이터셋마다 새로 만든다
   renderTabs(); renderStructure();
   if ((forceRun || !d.outcomes.steps.length) && d.linked && S.mode === "sample") runNow("sample");
 }

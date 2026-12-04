@@ -150,3 +150,11 @@ def test_skills_reload_picks_up_new_user_skill(client, tmp_home):
         "from prep_studio.skills.base import Skill\nclass S(Skill):\n    id='mine'; name='m'; category='정리'; kind='table'; version=1\nSKILL=S()\n")
     assert len(client.get("/api/skills").json()["skills"]) == n
     assert len(client.post("/api/skills/reload").json()["skills"]) == n + 1
+
+
+# I6: 원본 미리보기는 한 줄이 아무리 길어도 응답 크기가 제한된다
+def test_raw_preview_caps_line_length(client, write_csv):
+    p = write_csv("one.json", '{"a": "' + "x" * 400_000 + '"}')
+    ds = mkds(client, p)
+    r = client.get(f"/api/datasets/{ds}/raw")
+    assert r.status_code == 200 and all(len(l) <= 70_000 for l in r.json()["lines"]) and len(r.content) < 150_000

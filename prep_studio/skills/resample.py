@@ -34,8 +34,21 @@ class S(Skill):
             return f"CAST({e} // {UNIT_NS[u]} AS BIGINT)"
         return f"CAST({e} AS DOUBLE) / {UNIT_NS[u]}"
 
+    MAX_OUT_ROWS = 2_000_000_000
+
+    def _check_expansion(self, p, con, in_path):
+        try:
+            src, tgt = parse_duration(p["source_step"]), parse_duration(p["target_step"])
+        except (ValueError, KeyError):
+            return
+        if src > tgt:
+            n = con.execute(f"SELECT count(*) FROM read_parquet({qs(str(in_path))})").fetchone()[0]
+            if n * (src // tgt) > self.MAX_OUT_ROWS:
+                raise ValueError(f"업샘플 결과가 {n * (src // tgt):,}행이 되어 처리할 수 없습니다 (한도 {self.MAX_OUT_ROWS:,}행). 목표 간격을 키우세요")
+
     def resolve(self, p, con, in_path):
         if p.get("source_step", "auto") != "auto":
+            self._check_expansion(p, con, in_path)
             return p
         part = partition_sql(p.get("partition_by"))
         tick = self._tick(p)
@@ -43,7 +56,9 @@ class S(Skill):
                         f"FROM read_parquet({qs(str(in_path))})) WHERE g > 0").fetchone()[0]
         if g is None:
             raise ValueError("원본 시간 간격을 알 수 없습니다 (행이 2개 미만이거나 시간 값이 모두 같음)")
-        return {**p, "source_step": f"{round(g)}ns"}
+        q = {**p, "source_step": f"{round(g)}ns"}
+        self._check_expansion(q, con, in_path)
+        return q
 
     def validate(self, p, schema):
         errs = super().validate(p, schema)

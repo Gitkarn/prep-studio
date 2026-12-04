@@ -218,7 +218,7 @@ function openSettings() {
     const info = el("p", "", `캐시: ${fmtBytes(ca.size_bytes)} (${ca.files}개 파일)`); info.id = "cache-info";
     const row = el("div", "row"); row.append(el("label", "", "샘플 행 수"), n, btn("저장", async () => { await put("/settings", { sample_rows: Number(n.value) }); X.S.outcomes.sample_rows = Number(n.value); X.toast("저장했습니다. 다음 샘플 실행부터 적용됩니다"); }));
     const a = el("div", "actions");
-    a.append(btn("캐시 모두 삭제", async () => { if (await confirmBox("모든 단계 캐시를 삭제할까요? 다음 실행에서 다시 계산합니다.", "삭제")) { const r = await del("/cache"); info.textContent = `캐시: ${fmtBytes(r.size_bytes)} (${r.files}개 파일)`; } }), btn("닫기", close));
+    a.append(btn("이 데이터셋 캐시 삭제", async () => { const r = await del(`/cache?dataset_id=${X.S.active}`); info.textContent = `캐시: ${fmtBytes(r.size_bytes)} (${r.files}개 파일) — ${r.deleted}개 삭제`; }), btn("캐시 모두 삭제", async () => { if (await confirmBox("모든 단계 캐시를 삭제할까요? 다음 실행에서 다시 계산합니다.", "삭제")) { const r = await del("/cache"); info.textContent = `캐시: ${fmtBytes(r.size_bytes)} (${r.files}개 파일)`; } }), btn("닫기", close));
     d.append(row, info, a);
   });
 }

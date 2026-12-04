@@ -1,7 +1,7 @@
 import { get } from "./api.js";
 import { buildForm } from "./form.js";
 import { appendRows, filterColumns, renderTable } from "./table.js";
-import { columnDiff, fmtCount } from "./logic.js";
+import { columnDiff, fmtCount, formSig } from "./logic.js";
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const NUMS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
@@ -60,7 +60,7 @@ function refreshOne(ctx, a, it, idx) {
   const cb = a.querySelector(".enabled"); if (cb) cb.checked = it.step.enabled;
   const slot = a.querySelector(".form-slot");
   if (!it.raw && it.skill) {
-    const sig = JSON.stringify(it.schemaIn) + (it.implicit ? "i" : "");
+    const sig = formSig(ctx.S.active, it);
     if (a._sig !== sig && !slot.contains(document.activeElement)) {
       a._sig = sig;
       slot.replaceChildren(buildForm(it.skill, it.step.params, it.schemaIn, (n, v) => ctx.actions.setParam(it.id, n, v)));

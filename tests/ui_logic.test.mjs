@@ -71,3 +71,13 @@ test("moveStep refuses moves that break the kind order", () => {
   assert.equal(moveStep(steps, kindOf, 1, -1), null); // table이 text 앞으로 못 감
   assert.equal(moveStep(steps, kindOf, 2, 1), null); // 끝
 });
+
+test("formSig changes with dataset, skill, params and schema (stale card forms)", async () => {
+  const { formSig } = await import("../prep_studio/static/js/logic.js");
+  const it = { step: { skill: "sort", params: { by: [] } }, schemaIn: [["a", "BIGINT"]] };
+  assert.equal(formSig("A", it), formSig("A", structuredClone(it)));
+  assert.notEqual(formSig("A", it), formSig("B", it));
+  assert.notEqual(formSig("A", it), formSig("A", { ...it, step: { ...it.step, skill: "derive-column" } }));
+  assert.notEqual(formSig("A", it), formSig("A", { ...it, step: { ...it.step, params: { by: [{ column: "a" }] } } }));
+  assert.notEqual(formSig("A", it), formSig("A", { ...it, schemaIn: [] }));
+});

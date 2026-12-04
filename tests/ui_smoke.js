@@ -76,6 +76,20 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.getByRole("button", { name: "덮어쓰기" }).waitFor();
     await page.getByRole("button", { name: "취소" }).click();
     await page.getByRole("button", { name: "닫기" }).last().click();
+    // ---- 탭 전환 시 같은 단계 id(s0)라도 카드·폼이 새로 그려진다 (이전 데이터셋의 값이 남으면 안 됨)
+    const api = (m, u, b) => fetch(`http://127.0.0.1:${PORT}/api${u}`, { method: m, headers: { "content-type": "application/json" }, body: b && JSON.stringify(b) }).then((r) => r.json());
+    fs.copyFileSync(csv, path.join(home, "e.csv"));  // 원본과 컬럼·타입이 같아야 입력 스키마가 같다
+    const other = await api("POST", "/datasets", { path: path.join(home, "e.csv"), name: "other-sort" });
+    await api("PUT", `/datasets/${other.id}/pipeline`, { steps: [{ id: "s0", skill: "sort", params: { by: [{ column: "time" }] }, enabled: true }] });
+    const { job_id } = await api("POST", `/datasets/${other.id}/run`, { mode: "sample" });  // 이미 실행돼 있어 입력 스키마가 같은 경우가 낡은 폼 버그의 조건
+    while (!["done", "error"].includes((await api("GET", `/jobs/${job_id}`)).status)) await sleep(200);
+    await page.reload();
+    await page.locator("#dataset-tabs .tab").first().click();
+    await page.waitForSelector('.card[data-step-id="s0"] label[data-name="speed"], .card[data-step-id="s0"] label[data-name="freq"]');
+    await page.locator("#dataset-tabs .tab", { hasText: "other-sort" }).click();
+    await page.waitForFunction(() => document.querySelector('.card[data-step-id="s0"] .card-title')?.textContent === "정렬");
+    assert(await page.locator('.card[data-step-id="s0"] label[data-name="freq"]').count() === 0, "탭 전환 후 이전 데이터셋의 폼이 남지 않음");
+    await page.locator("#dataset-tabs .tab").first().click();
     // ---- 파이프라인 JSON 내보내기 → 다시 가져오기: 단계 수 동일
     const n0 = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets`)).json())[0].id;
     const before = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets/${n0}/pipeline`)).json()).steps.length;

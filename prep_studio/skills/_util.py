@@ -58,6 +58,16 @@ def reader(path: str) -> str:
     return f"read_csv({qs(path)}, header=true, union_by_name=true)"
 
 
+def file_sigs(patterns: list[str]) -> list:
+    import glob
+    out = []
+    for pat in patterns:
+        for f in sorted(glob.glob(pat)):
+            st = Path(f).stat()
+            out.append([f, st.st_size, st.st_mtime_ns])
+    return out
+
+
 def check_files(path: str) -> str | None:
     import glob
     return None if glob.glob(path) else f"파일이 없습니다: {path}"

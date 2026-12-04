@@ -48,8 +48,8 @@ def source_key(path: Path) -> str:
     return _sha("src", str(path), st.st_size, st.st_mtime_ns)
 
 
-def step_key(parent: str, skill_id: str, version: int, params: dict, mode: str, sample_rows: int | None) -> str:
-    return _sha(parent, skill_id, version, params, mode, sample_rows)
+def step_key(parent: str, skill_id: str, version: int, params: dict, mode: str, sample_rows: int | None, extra: list | None = None) -> str:
+    return _sha(parent, skill_id, version, params, mode, sample_rows, extra or [])
 
 
 def _describe(con, path: Path) -> list[tuple[str, str]]:
@@ -69,6 +69,9 @@ def _execute_step(ws, skill, step, cur: Path, out: Path, sample_rows, con):
     tmp = _tmp(out)
     if skill.kind == "table":
         schema = _describe(con, cur)
+        errs = skill.validate(step.params, schema)  # resolve가 데이터를 읽기 전에 파라미터부터 거른다
+        if errs:
+            raise ValueError("; ".join(errs))
         params = skill.resolve(step.params, con, cur)
         errs = skill.validate(params, schema)
         if errs:
@@ -91,7 +94,8 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
     src = Path(ds["source_path"])
     if not src.exists():
         raise FileNotFoundError(f"source 파일을 찾을 수 없습니다: {src}")
-    pl = with_default_load(ws.load_pipeline(dataset_id), src, reg)
+    user_pl = ws.load_pipeline(dataset_id)
+    pl = with_default_load(user_pl, src, reg)
     errs = check_order(pl, reg)
     if errs:
         raise ValueError("; ".join(errs))
@@ -109,6 +113,10 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
         if failed:
             emit(StepOutcome(step.id, "blocked"))
             continue
+        if not step.enabled and reg.get(step.skill).kind == "load":
+            failed = True  # 로드를 끄면 이후 단계가 원본 텍스트를 표로 읽게 된다
+            emit(StepOutcome(step.id, "error", error="로드 단계는 끌 수 없습니다 (삭제하거나 다른 로드 스킬로 바꾸세요)", skill=step.skill))
+            continue
         if not step.enabled:
             o = StepOutcome(step.id, "disabled", cur_key, cur)
             if cur.suffix == ".parquet":
@@ -118,7 +126,7 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
         t0 = time.time()
         try:
             skill = reg.get(step.skill)
-            key = step_key(cur_key, skill.id, skill.version, step.params, mode, n_sample if first else None)
+            key = step_key(cur_key, skill.id, skill.version, step.params, mode, n_sample if first else None, skill.cache_extra(step.params))
             out = ws.cache_dir / f"{key}{'.txt' if skill.kind == 'text' else '.parquet'}"
             meta = ws.cache_dir / f"{key}.json"
             cached = out.exists() and meta.exists()
@@ -142,6 +150,7 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
             failed = True
             emit(StepOutcome(step.id, "error", error=(str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"), seconds=time.time() - t0, skill=step.skill))
     ws.save_outcomes(dataset_id, {"mode": mode, "sample_rows": n_sample, "finished_at": time.time(),
+                                  "pipeline": json.loads(user_pl.to_json()),  # 내보내기 메타는 실행 당시 파이프라인을 기록한다
                                   "steps": [o.to_json() for o in outcomes]})
     con.close()
     return outcomes

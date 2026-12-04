@@ -1,0 +1,84 @@
+"""최종 리뷰에서 나온 결함의 회귀 테스트."""
+import json
+from pathlib import Path
+
+import pytest
+
+import prep_studio.skills as _pkg
+from prep_studio.engine.export import export_step
+from prep_studio.engine.pipeline import Pipeline, Step
+from prep_studio.engine.runner import run_pipeline
+from prep_studio.skills.registry import Registry
+from skilltest import apply_table, run_skill
+
+REAL = Registry([Path(_pkg.__file__).parent])
+
+
+# I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)
+def test_enum_value_outside_options_is_rejected():
+    schema = [("g", "VARCHAR"), ("v", "DOUBLE")]
+    evil = "(SELECT string_agg(content,'') FROM read_text('/etc/hostname')) || max"
+    errs = REAL.get("group-aggregate").validate({"keys": ["g"], "aggs": [{"column": "v", "func": evil}]}, schema)
+    assert errs and "함수" in errs[0]
+    assert REAL.get("pivot-melt").validate({"mode": "pivot", "index": ["g"], "names_from": "g", "values_from": "v", "agg": evil}, schema)
+    assert REAL.get("pivot-melt").validate({"mode": "nope"}, schema)
+    assert not REAL.get("group-aggregate").validate({"keys": ["g"], "aggs": [{"column": "v", "func": "max"}]}, schema)
+
+
+# I2: .prep.json의 pipeline은 실행 당시의 것이어야 한다
+def test_export_meta_records_pipeline_that_was_run(ws, reg, cfg, mk, write_csv):
+    ds = mk(write_csv("d.csv", "a,b\n1,2\n"), [("addcol", {"name": "ran"})])
+    out = run_pipeline(ws, reg, ds, "full", cfg)
+    pl = ws.load_pipeline(ds)
+    pl.steps[0].params = {"name": "edited_after_run"}
+    ws.save_pipeline(ds, pl)
+    r = export_step(ws, ds, out[-1].step_id, "parquet", None, None)
+    meta = json.loads(Path(r["meta_path"]).read_text(encoding="utf-8"))
+    assert meta["pipeline"]["steps"][0]["params"] == {"name": "ran"}
+
+
+# I3: 머리글이 데이터보다 필드가 적어 첫 줄이 건너뛰어지면 경고한다
+def test_load_delimited_warns_when_header_line_is_skipped(tmp_path, write_csv):
+    src = write_csv("rag.csv", "a,b,c\n1,2,3,1\n4,5,6,2\n")
+    res, out = run_skill(REAL.get("load-delimited"), {}, src, tmp_path)
+    assert any("건너뛰" in w and "a,b,c" in w for w in res.warnings)
+    src2 = write_csv("ok.csv", "a,b,c\n1,2,3\n")
+    res2, _ = run_skill(REAL.get("load-delimited"), {}, src2, tmp_path / "x") if (tmp_path / "x").mkdir() is None else (None, None)
+    assert not res2.warnings
+
+
+# I4: join/append가 읽는 외부 파일이 바뀌면 캐시를 다시 계산한다
+def test_join_cache_invalidates_when_right_file_changes(ws, cfg, write_csv):
+    right = write_csv("r.csv", "kk,w\n1,old\n")
+    left = write_csv("l.csv", "k\n1\n")
+    ds = ws.create_dataset(left)
+    ws.save_pipeline(ds["id"], Pipeline(steps=[Step("j", "join", {"right_path": str(right), "left_on": ["k"], "right_on": ["kk"], "how": "left"})]))
+    first = run_pipeline(ws, REAL, ds["id"], "sample", cfg)
+    assert first[-1].status == "ok"
+    right.write_text("kk,w\n1,new-value\n", encoding="utf-8")
+    second = run_pipeline(ws, REAL, ds["id"], "sample", cfg)
+    assert not second[-1].cached
+    import duckdb
+    from prep_studio.engine.sqlutil import qs
+    assert duckdb.connect().execute(f"SELECT w FROM read_parquet({qs(str(second[-1].out_path))})").fetchall() == [("new-value",)]
+
+
+# I7: 업샘플이 디스크를 채울 만큼 행을 늘리면 실행 전에 거부한다 (resolve는 SQL을 돌리지 않는다)
+def test_resample_refuses_absurd_expansion(tmp_path):
+    import duckdb
+    from prep_studio.engine.sqlutil import qs
+    src = tmp_path / "in.parquet"
+    con = duckdb.connect()
+    con.execute(f"COPY (SELECT range AS ts FROM range(5000)) TO {qs(str(src))} (FORMAT parquet)")
+    p = {"time_column": "ts", "time_unit": "ms", "source_step": "1s", "target_step": "1us"}
+    with pytest.raises(ValueError, match="행"):
+        REAL.get("resample").resolve(p, con, src)
+
+
+# Minor→Important: 로드 단계를 끄면 원본 csv가 parquet 입력으로 흘러가 "No magic bytes"가 나던 문제
+def test_disabled_load_step_is_a_clear_error(ws, cfg, write_csv):
+    ds = ws.create_dataset(write_csv("d.csv", "a\n1\n"))
+    ws.save_pipeline(ds["id"], Pipeline(steps=[Step("l", "load-delimited", {}, enabled=False),
+                                                 Step("s", "sort", {"by": [{"column": "a"}]})]))
+    out = run_pipeline(ws, REAL, ds["id"], "sample", cfg)
+    assert [o.status for o in out] == ["error", "blocked"] and "로드" in out[0].error and "끌 수 없" in out[0].error

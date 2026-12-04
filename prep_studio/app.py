@@ -73,7 +73,10 @@ def create_app(home: Path | None = None) -> FastAPI:
         origin = request.headers.get("origin")
         if origin and (urlparse(origin).hostname or "") not in LOCAL_HOSTS:
             return JSONResponse({"detail": "허용되지 않은 Origin"}, status_code=403)
-        return await call_next(request)
+        resp = await call_next(request)
+        if not request.url.path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-cache"  # 정적 파일은 매번 재검증 (갱신 후 낡은 JS가 남지 않게)
+        return resp
 
     @app.exception_handler(KeyError)
     async def _404(_, e: KeyError):
@@ -187,8 +190,15 @@ def create_app(home: Path | None = None) -> FastAPI:
     def lines_of(path: Path, n: int) -> dict:
         out = []
         with open(path, "rb") as f:
-            for _, line in zip(range(n), f):
-                out.append(line.decode("utf-8-sig", errors="replace").rstrip("\r\n"))
+            for _ in range(n):  # 한 줄이 수백 MB인 minified JSON도 응답이 커지지 않게 줄 길이를 자른다
+                line = f.readline(65536)
+                if not line:
+                    break
+                text = line.decode("utf-8-sig", errors="replace").rstrip("\r\n")
+                out.append(text + ("… (이하 생략)" if len(line) >= 65536 and not line.endswith(b"\n") else ""))
+                if len(line) >= 65536 and not line.endswith(b"\n"):
+                    while (rest := f.readline(1 << 20)) and not rest.endswith(b"\n"):
+                        pass
         return {"kind": "text", "lines": out}
 
     @app.get("/api/datasets/{id}/raw")
@@ -210,6 +220,8 @@ def create_app(home: Path | None = None) -> FastAPI:
         if not p.exists():
             raise HTTPException(404, "캐시가 삭제되었습니다. 다시 실행하세요")
         n = limit or ws.settings.preview_rows
+        if p.suffix not in (".txt", ".parquet"):
+            raise HTTPException(404, "이 단계는 원본을 그대로 통과시켜 따로 보여 줄 결과가 없습니다")
         if p.suffix == ".txt":
             return lines_of(p, n)
         return {"kind": "table", **preview(p, offset, n, col_offset, col_limit)}

@@ -50,6 +50,15 @@ def _col_refs(p: "Param", v):
     return []
 
 
+def _enum_errs(p: "Param", v):
+    """enum 값이 options 안에 있는지 (list 항목 안의 enum 포함). 값이 SQL 조각이 되는 스킬이 있어 서버가 막는다."""
+    if p.type == "enum" and p.options is not None and v not in (None, "") and v not in p.options:
+        return [f"'{p.label or p.name}' 값 '{v}'은(는) 허용되지 않습니다 (가능: {', '.join(map(str, p.options))})"]
+    if p.type == "list" and p.item and isinstance(v, list):
+        return [e for d in v if isinstance(d, dict) for ip in p.item if ip.name in d for e in _enum_errs(ip, d[ip.name])]
+    return []
+
+
 class Skill:
     id = ""
     name = ""
@@ -66,10 +75,15 @@ class Skill:
             v = params.get(p.name, p.default)
             if p.required and v in (None, "", []):
                 errs.append(f"'{p.label or p.name}' 값이 필요합니다")
+            errs += _enum_errs(p, v)
             if names is None or v in (None, "", []):
                 continue
             errs += [f"컬럼 '{c}'이(가) 없습니다" for c in _col_refs(p, v) if c not in names]
         return errs
+
+    def cache_extra(self, params: dict) -> list:
+        """파라미터 밖에서 결과에 영향을 주는 입력(예: join이 읽는 다른 파일)의 지문. 캐시 키에 섞인다."""
+        return []
 
     def resolve(self, params: dict, con, in_path: Path) -> dict:
         """실행 직전에 데이터를 보고 파라미터를 확정한다 (예: resample의 source_step=auto). 기본은 그대로."""

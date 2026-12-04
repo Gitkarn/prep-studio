@@ -14,6 +14,21 @@ class S(Skill):
         Param("infer_types", "bool", "타입 추론", True),
     ]
 
+    @staticmethod
+    def _warn_skipped_lines(ctx, params, res):
+        """DuckDB는 머리글이 데이터보다 필드가 적으면 그 줄을 설명줄로 보고 건너뛴다. 조용히 사라지지 않게 알린다."""
+        if not params.get("header", True):
+            return
+        try:
+            skip = ctx.con.execute(f"SELECT SkipRows FROM sniff_csv({qs(str(ctx.in_path))})").fetchone()[0]
+        except duckdb.Error:
+            return
+        if skip:
+            with open(ctx.in_path, "rb") as f:
+                first = f.readline(300).decode("utf-8-sig", errors="replace").rstrip("\r\n")
+            res.warnings.append(f"앞 {skip}줄을 건너뛰었습니다 (필드 수가 달라 설명줄로 판단): '{first}'. "
+                                "머리글이 데이터보다 필드가 적다면 '구분자·헤더 정리'를 먼저 쓰세요.")
+
     def run(self, params, ctx):
         check_nonempty(ctx.in_path)
         res = SkillResult()
@@ -26,6 +41,7 @@ class S(Skill):
             ctx.con.execute(f"COPY (SELECT * FROM read_csv({qs(str(ctx.in_path))}, {opts}){lim}) "
                             f"TO {qs(str(ctx.out_path))} (FORMAT parquet)")
 
+        self._warn_skipped_lines(ctx, params, res)
         if not params.get("infer_types", True):
             go(True)
             return res

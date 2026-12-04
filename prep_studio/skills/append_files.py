@@ -1,4 +1,4 @@
-from prep_studio.skills._util import check_files, reader
+from prep_studio.skills._util import check_files, file_sigs, reader
 from prep_studio.engine.sqlutil import IN
 from prep_studio.skills.base import Param, Skill
 
@@ -15,6 +15,9 @@ class S(Skill):
         errs = super().validate(p, schema)
         errs += [e for x in p.get("paths") or [] if (e := check_files(x["path"]))]
         return errs
+
+    def cache_extra(self, p):
+        return file_sigs([x["path"] for x in p.get("paths") or []])
 
     def sql(self, p, schema):
         op = "UNION ALL BY NAME" if p.get("union_by_name", True) else "UNION ALL"

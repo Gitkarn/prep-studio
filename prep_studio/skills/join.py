@@ -2,7 +2,7 @@ import duckdb
 
 from prep_studio.engine.sqlutil import IN, qi
 from prep_studio.engine.timeutil import parse_duration
-from prep_studio.skills._util import RN, check_files, is_time_type, reader, with_rn
+from prep_studio.skills._util import RN, check_files, file_sigs, is_time_type, reader, with_rn
 from prep_studio.skills.base import Param, Skill
 
 
@@ -22,6 +22,9 @@ class S(Skill):
         Param("tolerance", "str", "허용 오차 (asof)", "", visible_if={"how": "asof"}, help="숫자 키: 숫자, 시각 키: 100ms 같은 간격"),
         Param("suffix", "str", "겹치는 컬럼 접미사", "_r"),
     ]
+
+    def cache_extra(self, p):
+        return file_sigs([p["right_path"]] if p.get("right_path") else [])
 
     def validate(self, p, schema):
         errs = super().validate(p, schema)
