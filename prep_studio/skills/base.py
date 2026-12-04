@@ -71,6 +71,10 @@ class Skill:
             errs += [f"컬럼 '{c}'이(가) 없습니다" for c in _col_refs(p, v) if c not in names]
         return errs
 
+    def resolve(self, params: dict, con, in_path: Path) -> dict:
+        """실행 직전에 데이터를 보고 파라미터를 확정한다 (예: resample의 source_step=auto). 기본은 그대로."""
+        return params
+
     def sql(self, params: dict, schema: Schema) -> str:
         raise NotImplementedError
 

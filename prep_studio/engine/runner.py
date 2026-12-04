@@ -67,13 +67,14 @@ def _execute_step(ws, skill, step, cur: Path, out: Path, sample_rows, con):
     tmp = _tmp(out)
     if skill.kind == "table":
         schema = _describe(con, cur)
-        errs = skill.validate(step.params, schema)
+        params = skill.resolve(step.params, con, cur)
+        errs = skill.validate(params, schema)
         if errs:
             raise ValueError("; ".join(errs))
-        sql = skill.sql(step.params, schema).replace(IN, f"read_parquet({qs(str(cur))})")
+        sql = skill.sql(params, schema).replace(IN, f"read_parquet({qs(str(cur))})")
         con.execute(f"COPY (SELECT * FROM ({sql})) TO {qs(str(tmp))} (FORMAT parquet)")
         os.replace(tmp, out)
-        return skill.report(step.params, con, cur, out)
+        return skill.report(params, con, cur, out)
     errs = skill.validate(step.params, None)
     if errs:
         raise ValueError("; ".join(errs))

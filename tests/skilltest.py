@@ -33,6 +33,7 @@ def apply_table(skill, params, rows, schema_sql, tmp_path):
         con.execute("INSERT INTO t VALUES (" + ",".join("?" * len(r)) + ")", list(r))
     con.execute(f"COPY t TO {qs(str(src))} (FORMAT parquet)")
     schema = [(r[0], r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({qs(str(src))})").fetchall()]
+    params = skill.resolve(params, con, src)
     errs = skill.validate(params, schema)
     assert not errs, errs
     out = tmp_path / "out.parquet"

@@ -29,3 +29,19 @@ def lit_for(value, type_: str) -> str:
     from prep_studio.engine.sqlutil import qs
     s = qs(str(value))
     return s if type_.upper() == "VARCHAR" else f"CAST({s} AS {type_})"
+
+_NUM = {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT",
+        "UHUGEINT", "FLOAT", "DOUBLE", "REAL", "DECIMAL"}
+_INT = {"TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT"}
+
+
+def is_numeric(t: str) -> bool:
+    return t.upper().split("(")[0] in _NUM
+
+
+def is_integer(t: str) -> bool:
+    return t.upper() in _INT
+
+
+def partition_sql(cols) -> str:
+    return f"PARTITION BY {qi_list(cols)} " if cols else ""
