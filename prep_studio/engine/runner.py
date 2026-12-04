@@ -29,6 +29,8 @@ class StepOutcome:
     error: str | None = None
     seconds: float = 0.0
     cached: bool = False
+    skill: str | None = None
+    skill_version: int | None = None
 
     def to_json(self) -> dict:
         d = dict(self.__dict__)
@@ -127,7 +129,8 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
                 res = {"warnings": r.warnings, "stats": r.stats}
                 write_json(meta, res)
             first = False
-            o = StepOutcome(step.id, "ok", key, out, warnings=res["warnings"], stats=res["stats"], cached=cached)
+            o = StepOutcome(step.id, "ok", key, out, warnings=res["warnings"], stats=res["stats"], cached=cached,
+                            skill=skill.id, skill_version=skill.version)
             if out.suffix == ".parquet":
                 o.rows, o.columns = _count(con, out), _describe(con, out)
                 if not o.columns:
@@ -137,8 +140,9 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
             emit(o)
         except Exception as e:  # 한 단계의 실패가 서버/워커를 죽이지 않는다
             failed = True
-            emit(StepOutcome(step.id, "error", error=f"{type(e).__name__}: {e}", seconds=time.time() - t0))
-    ws.save_outcomes(dataset_id, [o.to_json() for o in outcomes])
+            emit(StepOutcome(step.id, "error", error=f"{type(e).__name__}: {e}", seconds=time.time() - t0, skill=step.skill))
+    ws.save_outcomes(dataset_id, {"mode": mode, "sample_rows": n_sample, "finished_at": time.time(),
+                                  "steps": [o.to_json() for o in outcomes]})
     con.close()
     return outcomes
 

@@ -93,9 +93,10 @@ class Workspace:
     def load_pipeline(self, id: str) -> Pipeline:
         return Pipeline.from_json((self._dir(id) / "pipeline.json").read_text(encoding="utf-8"))
 
-    def save_outcomes(self, id: str, outcomes: list[dict]) -> None:
+    def save_outcomes(self, id: str, outcomes: dict) -> None:
+        """마지막 실행 결과: {mode, sample_rows, finished_at, steps:[StepOutcome.to_json()]}"""
         write_json(self._dir(id) / "outcomes.json", outcomes)
 
-    def load_outcomes(self, id: str) -> list[dict]:
+    def load_outcomes(self, id: str) -> dict:
         f = self._dir(id) / "outcomes.json"
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"mode": None, "steps": []}

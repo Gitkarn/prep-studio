@@ -1,0 +1,206 @@
+"""작업 관리자: 실행은 spawn 워커 프로세스에서 하고, 상태는 workspace/jobs/<id>.json 으로 공유한다."""
+import dataclasses
+import glob
+import json
+import multiprocessing
+import os
+import threading
+import time
+import uuid
+from collections import deque
+from pathlib import Path
+
+from ..skills.registry import Registry
+from .export import export_step
+from .pipeline import Pipeline
+from .resources import DuckConfig, compute_resources
+from .runner import run_pipeline
+from .workspace import Workspace, write_json
+
+TERMINAL = {"done", "error", "cancelled"}
+
+
+def _read(f: Path) -> dict:
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+def _worker(root: str, skill_dirs: list, job_id: str, dataset_id: str, mode: str, cfg: dict, export: bool) -> None:
+    ws, reg = Workspace(Path(root)), Registry([Path(d) for d in skill_dirs])
+    f = ws.jobs_dir / f"{job_id}.json"
+    job = _read(f)
+    job.update(status="running", started_at=time.time())
+    write_json(f, job)
+
+    def on_step(o):
+        job["steps"].append({"id": o.step_id, "status": o.status, "rows": o.rows, "seconds": round(o.seconds, 3),
+                             "error": o.error, "warnings": o.warnings})
+        write_json(f, job)
+
+    try:
+        outcomes = run_pipeline(ws, reg, dataset_id, mode, DuckConfig(**cfg), on_step=on_step)
+        bad = next((o for o in outcomes if o.status == "error"), None)
+        if bad:
+            job.update(status="error", error=f"{bad.step_id}: {bad.error}")
+        else:
+            if export:
+                last = next(o for o in reversed(outcomes) if o.out_path and o.out_path.suffix == ".parquet")
+                job["outputs"].append(export_step(ws, dataset_id, last.step_id, "parquet", None, None, unique=True)["data_path"])
+            job["status"] = "done"
+    except Exception as e:
+        job.update(status="error", error=f"{type(e).__name__}: {e}")
+    job["finished_at"] = time.time()
+    write_json(f, job)
+
+
+def _total_ram() -> int:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+class JobManager:
+    def __init__(self, ws: Workspace, reg: Registry, cores: int | None = None, ram_bytes: int | None = None):
+        self.ws, self.reg = ws, reg
+        self.cores, self.ram = cores or os.cpu_count() or 1, ram_bytes or _total_ram()
+        workers = ws.settings.max_workers or max(1, self.cores // 4)
+        self.cap = {"interactive": 1, "batch": workers}  # 편집(샘플) 슬롯은 일괄 실행과 분리
+        self._q = {"interactive": deque(), "batch": deque()}
+        self._running: dict[str, tuple[str, multiprocessing.Process]] = {}
+        self._lock, self._stop = threading.RLock(), threading.Event()
+        self._mp = multiprocessing.get_context("spawn")
+        for f in ws.jobs_dir.glob("*.json"):  # 서버가 죽으면서 남은 작업은 중단 처리
+            j = _read(f)
+            if j["status"] not in TERMINAL:
+                j.update(status="error", error="서버가 재시작되어 작업이 중단되었습니다")
+                write_json(f, j)
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    # ---- job 파일
+    def _file(self, id: str) -> Path:
+        return self.ws.jobs_dir / f"{id}.json"
+
+    def _new(self, kind: str, **fields) -> dict:
+        j = {"id": uuid.uuid4().hex[:10], "kind": kind, "status": "queued", "steps": [], "children": [], "outputs": [],
+             "error": None, "created_at": time.time(), **fields}
+        write_json(self._file(j["id"]), j)
+        return j
+
+    def get(self, job_id: str) -> dict:
+        j = _read(self._file(job_id))
+        if j["kind"] == "batch":
+            kids = [_read(self._file(c)) for c in j["children"]]
+            counts = {s: sum(k["status"] == s for k in kids) for s in ("queued", "running", "done", "error", "cancelled")}
+            j["counts"] = counts
+            if j.get("status") != "cancelled":
+                if counts["queued"] or counts["running"]:
+                    j["status"] = "running"
+                else:
+                    j["status"] = "error" if kids and counts["error"] == len(kids) else "done"
+        return j
+
+    # ---- 제출
+    def submit_run(self, dataset_id: str, mode: str = "sample", *, export: bool = False, parent: str | None = None,
+                   n_files: int = 1) -> str:
+        j = self._new("run", dataset_id=dataset_id, mode=mode, parent=parent)
+        _, cfg = compute_resources(self.cores, self.ram, n_files)
+        cfg = dataclasses.replace(cfg, temp_dir=str(self.ws.tmp_dir / j["id"]))
+        lane = "interactive" if mode == "sample" and parent is None else "batch"
+        with self._lock:
+            self._q[lane].append((j["id"], dataset_id, mode, dataclasses.asdict(cfg), export))
+        return j["id"]
+
+    def preflight(self, source_dataset_id: str, targets: list[str]) -> list[dict]:
+        from .resources import connect
+        pl, res = self.ws.load_pipeline(source_dataset_id), []
+        _, cfg = compute_resources(self.cores, self.ram, 1)
+        cfg = dataclasses.replace(cfg, temp_dir=str(self.ws.tmp_dir / "preflight"), threads=2)
+        for path in self._expand(targets):
+            tmp = self.ws.create_dataset(Path(path), name="__preflight__")
+            try:
+                self.ws.save_pipeline(tmp["id"], pl)
+                out = run_pipeline(self.ws, self.reg, tmp["id"], "sample", cfg, sample_rows=1000)
+                bad = next((o for o in out if o.status == "error"), None)
+                res.append({"path": path, "ok": bad is None, "error": bad.error if bad else None, "step_id": bad.step_id if bad else None})
+            except Exception as e:
+                res.append({"path": path, "ok": False, "error": f"{type(e).__name__}: {e}", "step_id": None})
+            finally:
+                self.ws.delete_dataset(tmp["id"])
+        return res
+
+    @staticmethod
+    def _expand(targets: list[str]) -> list[str]:
+        out: list[str] = []
+        for t in targets:
+            out += sorted(glob.glob(t)) if glob.has_magic(t) else [t]
+        return list(dict.fromkeys(out))
+
+    def submit_batch(self, source_dataset_id: str, targets: list[str], action: str) -> str:
+        if action not in ("copy", "copy_run"):
+            raise ValueError("action은 copy 또는 copy_run")
+        pl = self.ws.load_pipeline(source_dataset_id)
+        paths = self._expand(targets)
+        ok, skipped = [p for p in paths if Path(p).exists()], [{"path": p, "error": "파일이 없습니다"} for p in paths if not Path(p).exists()]
+        parent = self._new("batch", dataset_id=source_dataset_id, action=action, datasets=[], skipped=skipped)
+        datasets, kids = [], []
+        for p in ok:
+            ds = self.ws.create_dataset(Path(p))
+            self.ws.save_pipeline(ds["id"], Pipeline(pl.version, [dataclasses.replace(s) for s in pl.steps]))
+            datasets.append(ds["id"])
+            if action == "copy_run":
+                kids.append(self.submit_run(ds["id"], "full", export=True, parent=parent["id"], n_files=len(ok)))
+        parent.update(datasets=datasets, children=kids, status="running" if kids else "done")
+        write_json(self._file(parent["id"]), parent)
+        return parent["id"]
+
+    # ---- 취소 / 종료
+    def cancel(self, job_id: str) -> None:
+        j = _read(self._file(job_id))
+        if j["kind"] == "batch":
+            for c in j["children"]:
+                self.cancel(c)
+            j["status"] = "cancelled"
+            write_json(self._file(job_id), j)
+            return
+        if j["status"] in TERMINAL:
+            return
+        with self._lock:
+            for q in self._q.values():
+                for item in list(q):
+                    if item[0] == job_id:
+                        q.remove(item)
+            if job_id in self._running:
+                self._running.pop(job_id)[1].terminate()
+        j.update(status="cancelled", finished_at=time.time())
+        write_json(self._file(job_id), j)
+
+    def shutdown(self) -> None:
+        self._stop.set()
+        with self._lock:
+            for _, p in self._running.values():
+                p.terminate()
+            self._running.clear()
+
+    # ---- 스케줄러
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            with self._lock:
+                for jid, (lane, p) in list(self._running.items()):
+                    if not p.is_alive():
+                        p.join()
+                        del self._running[jid]
+                        j = _read(self._file(jid))
+                        if j["status"] not in TERMINAL:
+                            j.update(status="error", error=f"작업 프로세스가 비정상 종료되었습니다 (exit {p.exitcode})", finished_at=time.time())
+                            write_json(self._file(jid), j)
+                for lane, q in self._q.items():
+                    while q and sum(l == lane for l, _ in self._running.values()) < self.cap[lane]:
+                        jid, ds, mode, cfg, export = q.popleft()
+                        p = self._mp.Process(target=_worker, daemon=True,
+                                             args=(str(self.ws.root), [str(d) for d in self.reg.dirs], jid, ds, mode, cfg, export))
+                        p.start()
+                        self._running[jid] = (lane, p)
+            time.sleep(0.05)
+
+    # 맨 끝에 둔다: 이 이름이 클래스 본문 안에서 내장 list를 가린다
+    def list(self) -> list[dict]:
+        out = [self.get(f.stem) for f in self.ws.jobs_dir.glob("*.json")]
+        return sorted(out, key=lambda j: j["created_at"], reverse=True)
