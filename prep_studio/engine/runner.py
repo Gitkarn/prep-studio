@@ -140,7 +140,7 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
             emit(o)
         except Exception as e:  # 한 단계의 실패가 서버/워커를 죽이지 않는다
             failed = True
-            emit(StepOutcome(step.id, "error", error=f"{type(e).__name__}: {e}", seconds=time.time() - t0, skill=step.skill))
+            emit(StepOutcome(step.id, "error", error=(str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"), seconds=time.time() - t0, skill=step.skill))
     ws.save_outcomes(dataset_id, {"mode": mode, "sample_rows": n_sample, "finished_at": time.time(),
                                   "steps": [o.to_json() for o in outcomes]})
     con.close()
