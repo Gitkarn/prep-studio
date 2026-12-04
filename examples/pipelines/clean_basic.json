@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "steps": [
+    {"id": "s0", "skill": "fix-delimiters", "params": {"scope": "header"}, "enabled": true},
+    {"id": "s1", "skill": "extract-number", "params": {"columns": ["freq"], "unit_mode": "convert",
+      "unit_factors": [{"unit": "KHz", "factor": 1000}, {"unit": "MHz", "factor": 1000000}]}, "enabled": true},
+    {"id": "s2", "skill": "normalize", "params": {"columns": ["temp"], "method": "minmax"}, "enabled": true}
+  ]
+}
