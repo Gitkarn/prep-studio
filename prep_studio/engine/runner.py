@@ -1,0 +1,169 @@
+import hashlib
+import json
+import math
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime, time as dtime
+from decimal import Decimal
+from pathlib import Path
+
+from ..skills.base import RunCtx, SkillResult
+from .pipeline import check_order, with_default_load
+from .resources import DuckConfig, connect
+from .sqlutil import IN, qs
+from .workspace import Workspace, write_json
+
+
+@dataclass
+class StepOutcome:
+    step_id: str
+    status: str  # ok | error | blocked | disabled
+    cache_key: str | None = None
+    out_path: Path | None = None
+    rows: int | None = None
+    columns: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    stats: dict = field(default_factory=dict)
+    error: str | None = None
+    seconds: float = 0.0
+    cached: bool = False
+
+    def to_json(self) -> dict:
+        d = dict(self.__dict__)
+        d["out_path"] = str(self.out_path) if self.out_path else None
+        d["columns"] = [list(c) for c in self.columns]
+        return d
+
+
+def _sha(*parts) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:24]
+
+
+def source_key(path: Path) -> str:
+    st = Path(path).stat()
+    return _sha("src", str(path), st.st_size, st.st_mtime_ns)
+
+
+def step_key(parent: str, skill_id: str, version: int, params: dict, mode: str, sample_rows: int | None) -> str:
+    return _sha(parent, skill_id, version, params, mode, sample_rows)
+
+
+def _describe(con, path: Path) -> list[tuple[str, str]]:
+    return [(r[0], r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM read_parquet({qs(str(path))})").fetchall()]
+
+
+def _count(con, path: Path) -> int:
+    return con.execute(f"SELECT count(*) FROM read_parquet({qs(str(path))})").fetchone()[0]
+
+
+def _tmp(path: Path) -> Path:
+    return path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+
+
+def _execute_step(ws, skill, step, cur: Path, out: Path, sample_rows, con):
+    """캐시 miss일 때 단계를 실행해 out에 쓰고 SkillResult를 돌려준다."""
+    tmp = _tmp(out)
+    if skill.kind == "table":
+        schema = _describe(con, cur)
+        errs = skill.validate(step.params, schema)
+        if errs:
+            raise ValueError("; ".join(errs))
+        sql = skill.sql(step.params, schema).replace(IN, f"read_parquet({qs(str(cur))})")
+        con.execute(f"COPY (SELECT * FROM ({sql})) TO {qs(str(tmp))} (FORMAT parquet)")
+        os.replace(tmp, out)
+        return skill.report(step.params, con, cur, out)
+    errs = skill.validate(step.params, None)
+    if errs:
+        raise ValueError("; ".join(errs))
+    res = skill.run(step.params, RunCtx(cur, tmp, sample_rows, con, ws.tmp_dir))
+    os.replace(tmp, out)
+    return res or SkillResult()
+
+
+def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig, *,
+                 on_step=None, sample_rows: int | None = None) -> list[StepOutcome]:
+    ds = ws.get_dataset(dataset_id)
+    src = Path(ds["source_path"])
+    if not src.exists():
+        raise FileNotFoundError(f"source 파일을 찾을 수 없습니다: {src}")
+    pl = with_default_load(ws.load_pipeline(dataset_id), src, reg)
+    errs = check_order(pl, reg)
+    if errs:
+        raise ValueError("; ".join(errs))
+    n_sample = (sample_rows or ws.settings.sample_rows) if mode == "sample" else None
+    con = connect(cfg)
+    outcomes: list[StepOutcome] = []
+    cur, cur_key, failed, first = src, source_key(src), False, True
+
+    def emit(o: StepOutcome):
+        outcomes.append(o)
+        if on_step:
+            on_step(o)
+
+    for step in pl.steps:
+        if failed:
+            emit(StepOutcome(step.id, "blocked"))
+            continue
+        if not step.enabled:
+            o = StepOutcome(step.id, "disabled", cur_key, cur)
+            if cur.suffix == ".parquet":
+                o.rows, o.columns = _count(con, cur), _describe(con, cur)
+            emit(o)
+            continue
+        t0 = time.time()
+        try:
+            skill = reg.get(step.skill)
+            key = step_key(cur_key, skill.id, skill.version, step.params, mode, n_sample if first else None)
+            out = ws.cache_dir / f"{key}{'.txt' if skill.kind == 'text' else '.parquet'}"
+            meta = ws.cache_dir / f"{key}.json"
+            cached = out.exists() and meta.exists()
+            if cached:
+                res = json.loads(meta.read_text(encoding="utf-8"))
+            else:
+                r = _execute_step(ws, skill, step, cur, out, n_sample if first else None, con)
+                res = {"warnings": r.warnings, "stats": r.stats}
+                write_json(meta, res)
+            first = False
+            o = StepOutcome(step.id, "ok", key, out, warnings=res["warnings"], stats=res["stats"], cached=cached)
+            if out.suffix == ".parquet":
+                o.rows, o.columns = _count(con, out), _describe(con, out)
+                if not o.columns:
+                    raise ValueError("결과에 컬럼이 없습니다 (빈 파일이거나 모든 컬럼이 제거됨)")
+            o.seconds = time.time() - t0
+            cur, cur_key = out, key
+            emit(o)
+        except Exception as e:  # 한 단계의 실패가 서버/워커를 죽이지 않는다
+            failed = True
+            emit(StepOutcome(step.id, "error", error=f"{type(e).__name__}: {e}", seconds=time.time() - t0))
+    ws.save_outcomes(dataset_id, [o.to_json() for o in outcomes])
+    con.close()
+    return outcomes
+
+
+def _jsonable(v):
+    if v is None or isinstance(v, (bool, int, str)):
+        return v
+    if isinstance(v, float):
+        return None if math.isnan(v) or math.isinf(v) else v
+    if isinstance(v, Decimal):
+        return float(v)
+    if isinstance(v, (datetime, date, dtime)):
+        return v.isoformat()
+    return str(v)
+
+
+def preview(path: Path, offset: int, limit: int, col_offset: int = 0, col_limit: int = 200) -> dict:
+    import duckdb
+    con = duckdb.connect()
+    p = qs(str(path))
+    cols = _describe(con, Path(path))
+    shown = cols[col_offset:col_offset + col_limit]
+    sel = ", ".join('"' + c.replace('"', '""') + '"' for c, _ in shown) or "NULL"
+    rows = con.execute(f"SELECT {sel} FROM read_parquet({p}) LIMIT {int(limit)} OFFSET {int(offset)}").fetchall()
+    total = _count(con, Path(path))
+    con.close()
+    return {"columns": [{"name": c, "type": t} for c, t in shown],
+            "rows": [[_jsonable(v) for v in r] for r in rows] if shown else [],
+            "total_rows": total, "total_columns": len(cols)}

@@ -1,0 +1,101 @@
+import json
+import os
+import shutil
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from .pipeline import Pipeline
+
+
+@dataclass
+class Settings:
+    sample_rows: int = 100_000
+    preview_rows: int = 50
+    max_workers: int | None = None
+    memory_limit: str | None = None
+
+
+def write_json(path: Path, obj) -> None:
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:6]}.tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Workspace:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        for n in ("datasets", "cache", "outputs", "jobs", "skills", "tmp", "uploads"):
+            (self.root / n).mkdir(parents=True, exist_ok=True)
+        self.cache_dir, self.outputs_dir = self.root / "cache", self.root / "outputs"
+        self.jobs_dir, self.skills_dir = self.root / "jobs", self.root / "skills"
+        self.tmp_dir, self.uploads_dir = self.root / "tmp", self.root / "uploads"
+        self.load_settings()
+
+    # settings
+    def load_settings(self) -> Settings:
+        f = self.root / "settings.json"
+        d = json.loads(f.read_text()) if f.exists() else {}
+        self.settings = Settings(**{k: v for k, v in d.items() if k in Settings.__dataclass_fields__})
+        return self.settings
+
+    def save_settings(self, **changes) -> Settings:
+        for k, v in changes.items():
+            if k in Settings.__dataclass_fields__:
+                setattr(self.settings, k, v)
+        write_json(self.root / "settings.json", asdict(self.settings))
+        return self.settings
+
+    # datasets
+    def _dir(self, id: str) -> Path:
+        d = self.root / "datasets" / id
+        if not d.is_dir():
+            raise KeyError(f"데이터셋이 없습니다: {id}")
+        return d
+
+    def create_dataset(self, source_path: Path, name: str | None = None) -> dict:
+        id = uuid.uuid4().hex[:8]
+        d = self.root / "datasets" / id
+        d.mkdir()
+        ds = {"id": id, "name": name or Path(source_path).name, "source_path": str(source_path), "created_at": time.time()}
+        write_json(d / "dataset.json", ds)
+        self.save_pipeline(id, Pipeline())
+        return ds
+
+    def get_dataset(self, id: str) -> dict:
+        return json.loads((self._dir(id) / "dataset.json").read_text(encoding="utf-8"))
+
+    def list_datasets(self) -> list[dict]:
+        out = [json.loads(f.read_text(encoding="utf-8")) for f in (self.root / "datasets").glob("*/dataset.json")]
+        return sorted(out, key=lambda d: d["created_at"])
+
+    def update_dataset(self, id: str, **changes) -> dict:
+        ds = {**self.get_dataset(id), **changes}
+        write_json(self._dir(id) / "dataset.json", ds)
+        return ds
+
+    def relink(self, id: str, new_source: Path) -> dict:
+        return self.update_dataset(id, source_path=str(new_source))
+
+    def is_linked(self, id: str) -> bool:
+        return Path(self.get_dataset(id)["source_path"]).exists()
+
+    def delete_dataset(self, id: str) -> None:
+        shutil.rmtree(self._dir(id))
+
+    # pipeline / outcomes
+    def save_pipeline(self, id: str, p: Pipeline) -> None:
+        tmp = self._dir(id) / f"pipeline.{uuid.uuid4().hex[:6]}.tmp"
+        tmp.write_text(p.to_json(), encoding="utf-8")
+        os.replace(tmp, self._dir(id) / "pipeline.json")
+
+    def load_pipeline(self, id: str) -> Pipeline:
+        return Pipeline.from_json((self._dir(id) / "pipeline.json").read_text(encoding="utf-8"))
+
+    def save_outcomes(self, id: str, outcomes: list[dict]) -> None:
+        write_json(self._dir(id) / "outcomes.json", outcomes)
+
+    def load_outcomes(self, id: str) -> list[dict]:
+        f = self._dir(id) / "outcomes.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
