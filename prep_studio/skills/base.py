@@ -39,6 +39,17 @@ class RunCtx:
     tmp_dir: Path
 
 
+def _col_refs(p: "Param", v):
+    """파라미터 값이 가리키는 컬럼 이름들 (list 항목 안의 컬럼 포함)."""
+    if p.type == "column":
+        return [v] if isinstance(v, str) else []
+    if p.type == "columns":
+        return list(v) if isinstance(v, list) else []
+    if p.type == "list" and p.item and isinstance(v, list):
+        return [c for d in v if isinstance(d, dict) for ip in p.item if ip.name in d for c in _col_refs(ip, d[ip.name])]
+    return []
+
+
 class Skill:
     id = ""
     name = ""
@@ -57,8 +68,7 @@ class Skill:
                 errs.append(f"'{p.label or p.name}' 값이 필요합니다")
             if names is None or v in (None, "", []):
                 continue
-            cols = [v] if p.type == "column" else v if p.type == "columns" else []
-            errs += [f"컬럼 '{c}'이(가) 없습니다" for c in cols if c not in names]
+            errs += [f"컬럼 '{c}'이(가) 없습니다" for c in _col_refs(p, v) if c not in names]
         return errs
 
     def sql(self, params: dict, schema: Schema) -> str:
