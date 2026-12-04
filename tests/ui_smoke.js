@@ -9,6 +9,8 @@ const PORT = 8800 + Math.floor(Math.random() * 100);
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "prep-ui-"));
 const csv = path.join(home, "a.csv");
 fs.writeFileSync(csv, "time,freq,temp\n1,1600KHz,40.5\n2,1700KHz,41.0\n3,1800KHz,\n");
+const others = ["b", "c"].map((n) => { const p = path.join(home, n + ".csv"); fs.writeFileSync(p, "time,freq,temp\n1,900KHz,30\n2,950KHz,31\n"); return p; });
+const bad = path.join(home, "d.csv"); fs.writeFileSync(bad, "time,temp\n1,30\n2,31\n"); // freq 컬럼 없음
 const py = fs.existsSync(".venv/bin/python") ? ".venv/bin/python" : "python3";
 const srv = spawn(py, ["-m", "prep_studio", "--home", path.join(home, "ws"), "--port", String(PORT)], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -33,6 +35,45 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     assert(await page.locator("#graph g.node").count() === 3, "그래프 노드 3개");
     await page.locator('.card[data-step-id="s0"] .collapse').click();
     assert(await page.locator('.card[data-step-id="s0"].collapsed').count() === 1, "카드 접기");
+    // ---- 일괄 적용: 3개 중 1개는 컬럼 누락
+    await page.click("#btn-batch");
+    await page.fill("#batch-targets", [...others, bad].join("\n"));
+    await page.getByRole("button", { name: "사전 검사" }).click();
+    await page.waitForSelector("#preflight-table");
+    assert(await page.locator("#preflight-table tr.bad").count() === 1, "사전 검사: 1개 실패 표시");
+    await page.click("#batch-run");
+    await page.waitForSelector('#jobs-drawer .batch-counts:has-text("2 done · 1 error")', { timeout: 60000 });
+    assert(await page.locator("#jobs-drawer .kid.err-text").count() === 1, "작업 서랍: 실패 사유 표시");
+    assert(await page.locator("#dataset-tabs .tab").count() === 4, "원본 + 복사된 데이터셋 3개 탭");
+    await page.click("#jobs-drawer button:has-text('닫기')");
+    // '복사만'은 실행하지 않는다
+    await page.click("#btn-batch");
+    await page.fill("#batch-targets", others[0]);
+    await page.getByRole("button", { name: "사전 검사" }).click(); await page.waitForSelector("#preflight-table");
+    await page.click("#batch-copy");
+    await page.waitForFunction(() => document.querySelectorAll("#dataset-tabs .tab").length === 5);
+    assert((await (await fetch(`http://127.0.0.1:${PORT}/api/jobs`)).json()).filter((j) => j.kind === "batch").length === 2 &&
+      (await (await fetch(`http://127.0.0.1:${PORT}/api/jobs`)).json()).filter((j) => j.parent && j.status !== "done" && j.status !== "error").length === 0, "복사만: 추가 실행 없음");
+    await page.click("#jobs-drawer button:has-text('닫기')").catch(() => {});
+    // ---- 내보내기: 원본 데이터셋 탭으로 돌아가 전체 실행 후 내보내기, 같은 이름 재내보내기는 덮어쓰기 확인
+    await page.locator("#dataset-tabs .tab").first().click();
+    await page.click("#btn-mode"); await page.waitForFunction(() => document.getElementById("btn-mode").textContent === "전체");
+    await page.click("#btn-run"); await page.waitForFunction(() => document.getElementById("mode-badge").textContent.includes("전체"), null, { timeout: 30000 });
+    await page.click("#btn-export"); await page.fill("#export-dir", path.join(home, "out")); await page.fill("#export-name", "r");
+    await page.getByRole("button", { name: "내보내기", exact: true }).last().click(); await page.waitForSelector("#export-result");
+    await page.getByRole("button", { name: "내보내기", exact: true }).last().click();
+    await page.getByRole("button", { name: "덮어쓰기" }).waitFor();
+    await page.getByRole("button", { name: "취소" }).click();
+    await page.getByRole("button", { name: "닫기" }).last().click();
+    // ---- 파이프라인 JSON 내보내기 → 다시 가져오기: 단계 수 동일
+    const n0 = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets`)).json())[0].id;
+    const before = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets/${n0}/pipeline`)).json()).steps.length;
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#btn-pipeline-export")]);
+    const f = path.join(home, "p.json"); await dl.saveAs(f);
+    await page.locator("#file-import").setInputFiles(f);
+    await page.waitForSelector("#toast:has-text('불러왔습니다')");
+    const after = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets/${n0}/pipeline`)).json()).steps.length;
+    assert(before === after && after === JSON.parse(fs.readFileSync(f, "utf8")).steps.length, "파이프라인 내보내기→가져오기 단계 수 동일");
     assert(errors.length === 0, "페이지 오류 없음 " + errors.join("|"));
   } finally { await browser?.close(); srv.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 })().catch((e) => { console.error(e.message); srv.kill(); process.exit(1); });

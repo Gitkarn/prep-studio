@@ -60,3 +60,18 @@ table.data th.col-added, table.data td.col-added { background:var(--add); } tabl
 .empty { margin:auto; text-align:center; color:var(--dim); padding:40px; }
 @keyframes spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: no-preference) { .node.running .icon { animation:pulse 1s infinite; } @keyframes pulse { 50% { opacity:.3; } } }
+dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:16px; width:min(720px, 92vw); max-height:86vh; overflow:auto; }
+dialog::backdrop { background:#0008; }
+dialog h2 { margin:0 0 10px; font-size:16px; } dialog .row { display:flex; gap:8px; align-items:center; margin:8px 0; flex-wrap:wrap; }
+dialog .row > input[type=text], dialog textarea { flex:1; min-width:200px; } dialog textarea { width:100%; min-height:90px; font-family:ui-monospace,monospace; font-size:12px; }
+dialog .actions { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; } dialog .hint { color:var(--dim); font-size:12px; }
+dialog button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+.browser { border:1px solid var(--line); border-radius:6px; max-height:200px; overflow:auto; font-size:13px; }
+.browser button { display:block; width:100%; text-align:left; border:none; border-radius:0; } .browser .cur { color:var(--dim); padding:4px 8px; font-size:12px; }
+.dropzone { border:2px dashed var(--line); border-radius:8px; padding:14px; text-align:center; color:var(--dim); } .dropzone.over { border-color:var(--accent); color:var(--text); }
+table.plain { border-collapse:collapse; width:100%; font-size:12px; } table.plain th, table.plain td { text-align:left; padding:3px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+.ok-text { color:var(--ok); } .err-text { color:var(--err); }
+#jobs-drawer { position:fixed; top:44px; right:0; bottom:0; width:380px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow:auto; z-index:5; }
+#jobs-drawer .job { border:1px solid var(--line); border-radius:8px; padding:8px; margin-bottom:8px; font-size:12px; }
+#jobs-drawer progress { width:100%; }
+.tab .tab-warn { color:var(--stale); } .tab-edit { border:none; background:none; padding:0 2px; color:var(--dim); }

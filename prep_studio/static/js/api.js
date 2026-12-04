@@ -4,7 +4,9 @@ export async function api(method, path, body) {
   try { data = await r.json(); } catch { /* 본문 없음 */ }
   if (!r.ok) {
     const d = data && data.detail;
-    throw new Error(Array.isArray(d) ? d.join("; ") : d || r.statusText);
+    const e = new Error(Array.isArray(d) ? d.join("; ") : d || r.statusText);
+    e.status = r.status;
+    throw e;
   }
   return data;
 }
@@ -12,3 +14,4 @@ export const get = (p) => api("GET", p);
 export const post = (p, b) => api("POST", p, b || {});
 export const put = (p, b) => api("PUT", p, b);
 export const del = (p) => api("DELETE", p);
+export const patch = (p, b) => api("PATCH", p, b);

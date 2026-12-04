@@ -1,8 +1,9 @@
-import { get, post, put, del } from "./api.js";
+import { get, post, put } from "./api.js";
 import { defaultParams, fmtCount, insertIndex, moveStep as moveSteps, newStepId, withImplicitLoad } from "./logic.js";
 import { renderCards, refreshCards } from "./cards.js";
 import { renderGraph, setActiveNode } from "./graph.js";
 import { renderPanel } from "./panel.js";
+import { initDialogs, openDatasetEdit } from "./dialogs.js";
 
 export const S = {
   skills: [], skillById: {}, datasets: [], active: null, dataset: null, linked: true,
@@ -146,17 +147,19 @@ function renderTabs() {
   const host = document.getElementById("dataset-tabs"); host.replaceChildren();
   for (const d of S.datasets) {
     const b = document.createElement("button"); b.type = "button"; b.className = "tab"; b.role = "tab"; b.dataset.datasetId = d.id;
-    b.setAttribute("aria-selected", String(d.id === S.active)); b.textContent = d.name; b.title = d.source_path;
+    b.setAttribute("aria-selected", String(d.id === S.active)); b.textContent = (d.linked === false ? "⚠ " : "") + d.name; b.title = d.source_path;
     b.onclick = () => loadDataset(d.id);
+    b.ondblclick = () => openDatasetEdit(d.id);
     host.append(b);
+    if (d.id === S.active) { const e = document.createElement("button"); e.type = "button"; e.className = "tab-edit"; e.title = "이름 변경 · 삭제 · 다시 연결"; e.textContent = "⋯"; e.onclick = () => openDatasetEdit(d.id); host.append(e); }
   }
 }
-export async function loadDataset(id) {
+export async function loadDataset(id, { forceRun = false } = {}) {
   const d = await get(`/datasets/${id}`);
   S.active = id; S.dataset = d.dataset; S.linked = d.linked; S.pipeline = d.pipeline; S.outcomes = d.outcomes;
   S.selected = null; S.dirty = false; S.job = null;
   renderTabs(); renderStructure();
-  if (!d.outcomes.steps.length && d.linked && S.mode === "sample") runNow("sample");
+  if ((forceRun || !d.outcomes.steps.length) && d.linked && S.mode === "sample") runNow("sample");
 }
 export async function reloadDatasets(selectId) {
   S.datasets = await get("/datasets");
@@ -187,11 +190,6 @@ async function init() {
   };
   document.getElementById("btn-mode").onclick = () => { S.mode = S.mode === "sample" ? "full" : "sample"; refreshStatus(); if (S.mode === "sample") runNow("sample"); };
   document.getElementById("btn-run").onclick = () => runNow(S.mode);
-  document.getElementById("btn-add-file").onclick = async () => {
-    const p = window.prompt("데이터 파일의 절대 경로");
-    if (!p) return;
-    try { const ds = await post("/datasets", { path: p }); await reloadDatasets(ds.id); } catch (e) { toast(e.message); }
-  };
   document.getElementById("btn-reload-skills").onclick = async () => { await loadSkills(); toast("스킬을 다시 읽었습니다"); };
   const cards = document.getElementById("cards");
   cards.ondragover = (e) => { if (e.dataTransfer.types.includes("text/prep-skill")) e.preventDefault(); };
@@ -202,6 +200,7 @@ async function init() {
     if (card) { const i = stepIdx(card.dataset.stepId), r = card.getBoundingClientRect(); if (i >= 0) at = e.clientY > r.top + r.height / 2 ? i : i - 1; }
     ctx.actions.addStep(id, at);
   };
+  initDialogs({ S, toast, reloadDatasets, loadDataset, runNow });
   await loadSkills();
   await reloadDatasets();
 }
