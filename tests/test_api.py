@@ -125,7 +125,7 @@ def test_bind_is_loopback_only(tmp_home):
 def test_rejects_foreign_host_and_origin(client):
     assert client.get("/api/skills", headers={"Host": "evil.example.com"}).status_code == 403
     assert client.post("/api/settings", headers={"Origin": "http://evil.example.com"}).status_code == 403
-    assert client.get("/api/skills", headers={"Origin": "http://127.0.0.1:8000"}).status_code == 200
+    assert client.get("/api/skills", headers={"Origin": "http://127.0.0.1:8765"}).status_code == 200
 
 
 @pytest.mark.parametrize("body", [{"sample_rows": "abc"}, {"sample_rows": 0}, {"preview_rows": -5},

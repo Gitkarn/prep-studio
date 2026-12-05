@@ -15,7 +15,7 @@ def build_config(home: Path | None, port: int) -> uvicorn.Config:
 def main() -> None:
     ap = argparse.ArgumentParser(prog="prep_studio", description="prep-studio: 스킬을 쌓아 만드는 로컬 전처리 웹 앱")
     ap.add_argument("--home", type=Path, default=None, help="작업 디렉터리 (기본: ./workspace 또는 PREP_STUDIO_HOME)")
-    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--port", type=int, default=8765)
     a = ap.parse_args()
     print(f"http://{HOST}:{a.port} 에서 열립니다")
     uvicorn.Server(build_config(a.home, a.port)).run()

@@ -10,7 +10,7 @@
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m prep_studio            # http://127.0.0.1:8000
+.venv/bin/python -m prep_studio            # http://127.0.0.1:8765
 .venv/bin/python -m prep_studio --port 8800 --home ~/prep-work
 ```
 
