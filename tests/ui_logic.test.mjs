@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { defaultLoadId, defaultParams, insertIndex, insertRange, withImplicitLoad, isVisible, columnDiff, fmtCount, moveStep, newStepId } from "../prep_studio/static/js/logic.js";
+import { defaultLoadId, defaultParams, insertIndex, insertRange, withImplicitLoad, isVisible, planCollapse, columnDiff, fmtCount, newStepId, resolveParents, expand, compact, addAfter, removeFrom, branchCopy, moveChain, orderErrors, layoutTree, subtreeEnd, dfsOrder, moveSubtree } from "../prep_studio/static/js/logic.js";
 
 const kinds = { fix: "text", dec: "text", load: "load", a: "table", b: "table" };
 const kindOf = (id) => kinds[id];
@@ -65,13 +65,6 @@ test("fmtCount and newStepId", () => {
   assert.equal(newStepId([{ id: "s7" }, { id: "x" }]), "s8");
 });
 
-test("moveStep refuses moves that break the kind order", () => {
-  const steps = S("fix", "a", "b");
-  assert.deepEqual(moveStep(steps, kindOf, 2, -1).map((s) => s.id), ["s0", "s2", "s1"]);
-  assert.equal(moveStep(steps, kindOf, 1, -1), null); // table이 text 앞으로 못 감
-  assert.equal(moveStep(steps, kindOf, 2, 1), null); // 끝
-});
-
 test("formSig changes with dataset, skill, params and schema (stale card forms)", async () => {
   const { formSig } = await import("../prep_studio/static/js/logic.js");
   const it = { step: { skill: "sort", params: { by: [] } }, schemaIn: [["a", "BIGINT"]] };
@@ -80,4 +73,128 @@ test("formSig changes with dataset, skill, params and schema (stale card forms)"
   assert.notEqual(formSig("A", it), formSig("A", { ...it, step: { ...it.step, skill: "derive-column" } }));
   assert.notEqual(formSig("A", it), formSig("A", { ...it, step: { ...it.step, params: { by: [{ column: "a" }] } } }));
   assert.notEqual(formSig("A", it), formSig("A", { ...it, schemaIn: [] }));
+});
+
+test("planCollapse: 처음 보는 파일은 마지막 카드만 펼치고, 단계가 없으면 전부 펼친다", () => {
+  assert.deepEqual(planCollapse(undefined, ["raw", "load", "s0"], 1).c, { raw: true, load: true, s0: false });
+  assert.deepEqual(planCollapse(undefined, ["raw", "load"], 0).c, { raw: false, load: false });
+});
+
+test("planCollapse: 카드가 추가되면 새 카드만 펼치고 나머지는 접는다", () => {
+  const prev = { ids: ["raw", "load", "s0"], c: { raw: true, load: true, s0: false } };
+  assert.deepEqual(planCollapse(prev, ["raw", "load", "s0", "s1"], 2).c, { raw: true, load: true, s0: true, s1: false });
+  const opened = { ids: prev.ids, c: { raw: false, load: false, s0: false } };  // 사용자가 다 펼쳐 둔 상태에서도
+  assert.deepEqual(planCollapse(opened, ["raw", "load", "s0", "s1"], 2).c, { raw: true, load: true, s0: true, s1: false });
+  assert.deepEqual(planCollapse(prev, ["raw", "load", "sN", "s0"], 2).c, { raw: true, load: true, sN: false, s0: true });  // 중간 삽입
+});
+
+test("planCollapse: 같은 구조로 돌아오면 사용자가 정한 접기 상태를 그대로 유지한다", () => {
+  const prev = { ids: ["raw", "load", "s0", "s1"], c: { raw: true, load: false, s0: true, s1: false } };
+  assert.deepEqual(planCollapse(prev, prev.ids, 2), prev);
+});
+
+test("planCollapse: 마지막 카드를 지우면 새 마지막 카드를 펼치고 나머지 상태는 유지", () => {
+  const prev = { ids: ["raw", "load", "s0", "s1"], c: { raw: true, load: false, s0: true, s1: false } };
+  assert.deepEqual(planCollapse(prev, ["raw", "load", "s0"], 1).c, { raw: true, load: false, s0: false });
+  assert.deepEqual(planCollapse(prev, ["raw", "load", "s1"], 1).c, { raw: true, load: false, s1: false });  // 중간 삭제는 유지
+});
+
+// ---- 분기(트리)
+const tk = { fix: "text", load: "load", a: "table", b: "table" };
+const K = (id) => tk[id];
+const st = (id, skill, parent) => (parent === undefined ? { id, skill, params: {}, enabled: true } : { id, skill, params: {}, enabled: true, parent });
+const ids = (a) => a.map((s) => s.id);
+const par = (a) => Object.fromEntries(a.map((s) => [s.id, s.parent]));
+
+test("resolveParents: 없으면 바로 앞, 명시한 부모는 앞에 있을 때만", () => {
+  assert.deepEqual(resolveParents([st("a", "a"), st("b", "a"), st("c", "a", "a"), st("d", "a")]), [null, "a", "a", "c"]);
+  assert.deepEqual(resolveParents([st("a", "a", "zz"), st("b", "a", "c"), st("c", "a")]), [null, "a", "b"]);
+});
+
+test("expand/compact: 선형 파이프라인은 그대로 돌아오고, 암시적 load는 저장되지 않는다", () => {
+  const steps = [st("s0", "a"), st("s1", "a")];
+  const full = expand(steps, K, "x.csv");
+  assert.deepEqual(par(full), { "load-auto": null, s0: "load-auto", s1: "s0" });
+  assert.deepEqual(compact(full), steps);
+  const branched = [st("s0", "a"), st("b1", "a", "load-auto")];  // 암시적 load에서 갈라짐은 parent를 남긴다
+  assert.deepEqual(compact(expand(branched, K, "x.csv")), branched);
+});
+
+test("addAfter: 자식 하나면 사이에 끼움, 리프면 이어 붙임, branch/자식 여럿이면 새 분기", () => {
+  const full = expand([st("s0", "a"), st("s1", "a")], K, "x.csv");
+  assert.deepEqual(par(addAfter(full, st("n", "a"), "s0")), { "load-auto": null, s0: "load-auto", n: "s0", s1: "n" });  // 선형 삽입
+  assert.deepEqual(ids(addAfter(full, st("n", "a"), "s0")), ["load-auto", "s0", "n", "s1"]);
+  assert.deepEqual(par(addAfter(full, st("n", "a"), "s1")).n, "s1");                          // 리프 뒤
+  const br = addAfter(full, st("n", "a"), "s0", true);                                         // 강제 분기: s1 유지
+  assert.deepEqual([par(br).s1, par(br).n, ids(br).join()], ["s0", "s0", "load-auto,s0,s1,n"]);
+  const three = addAfter(br, st("m", "a"), "s0");                                              // 자식 2개 → 또 분기
+  assert.deepEqual([par(three).s1, par(three).n, par(three).m], ["s0", "s0", "s0"]);
+});
+
+test("분기 서브트리는 붙어 있다: 분기 뒤에 이어 붙이면 그 분기 바로 뒤", () => {
+  let f = expand([st("s0", "a")], K, "x.csv");
+  f = addAfter(f, st("b1", "a"), "s0", true);
+  f = addAfter(f, st("b2", "a"), "s0", true);
+  f = addAfter(f, st("b1x", "a"), "b1");
+  assert.deepEqual(ids(f), ["load-auto", "s0", "b1", "b1x", "b2"]);
+  assert.equal(subtreeEnd(f, "b1"), 4);
+});
+
+test("removeFrom: 자식은 삭제된 단계의 부모로 올라간다", () => {
+  let f = expand([st("s0", "a"), st("b1", "a", "s0"), st("b2", "a", "s0")], K, "x.csv");
+  assert.deepEqual(par(removeFrom(f, "s0")), { "load-auto": null, b1: "load-auto", b2: "load-auto" });
+});
+
+test("branchCopy: 같은 부모의 형제로, 원본 서브트리 뒤에", () => {
+  const f = expand([st("s0", "a"), st("s1", "a")], K, "x.csv");
+  const r = branchCopy(f, "s1", st("c", "a"));
+  assert.deepEqual([ids(r).join(), par(r).c], ["load-auto,s0,s1,c", "s0"]);
+});
+
+test("moveChain: 부모-자식 한 쌍만 자리를 바꾼다 (분기가 있으면 null)", () => {
+  const f = expand([st("s0", "a"), st("s1", "a"), st("s2", "a")], K, "x.csv");
+  const up = moveChain(f, "s2", -1);
+  assert.deepEqual([ids(up).join(), par(up).s2, par(up).s1], ["load-auto,s0,s2,s1", "s0", "s2"]);
+  const down = moveChain(f, "s0", 1);
+  assert.deepEqual([ids(down).join(), par(down).s1, par(down).s0, par(down).s2], ["load-auto,s1,s0,s2", "load-auto", "s1", "s0"]);
+  assert.equal(moveChain(f, "s0", -1), null);   // 위는 암시적 load
+  assert.equal(moveChain(f, "s2", 1), null);    // 아래가 없음
+  const br = addAfter(f, st("b", "a"), "s0", true);
+  assert.equal(moveChain(br, "s1", -1), null);  // s0의 자식이 둘
+});
+
+test("orderErrors: 경로 기준 순서·load 개수·text 분기", () => {
+  const f = (...x) => expand(x, K, "x.csv");
+  assert.deepEqual(orderErrors(f(st("a", "a"), st("b", "a", "load-auto")), K), []);
+  assert.ok(orderErrors(f(st("l", "load"), st("t", "fix")), K).length);                       // load 뒤 text
+  assert.ok(orderErrors(f(st("t", "fix"), st("a", "a"), st("b", "a", "t")), K).length);       // text 뒤 분기
+  assert.ok(orderErrors(f(st("l", "load"), st("l2", "load")), K).length);                     // load 둘
+});
+
+test("layoutTree: depth·lane·분기 이름·색", () => {
+  const n = [{ id: "r", parent: null }, { id: "l", parent: "r" }, { id: "a", parent: "l" }, { id: "b1", parent: "a" }, { id: "b1x", parent: "b1" },
+    { id: "b2", parent: "a" }, { id: "b2a", parent: "b2" }, { id: "b2b", parent: "b2" }];
+  const m = layoutTree(n), g = (id, k) => m.get(id)[k];
+  assert.deepEqual(["r", "l", "a", "b1", "b1x"].map((i) => g(i, "depth")), [0, 1, 2, 3, 4]);
+  assert.deepEqual(["r", "l", "a", "b1x"].map((i) => g(i, "label")), ["", "", "", "B1"]);
+  assert.deepEqual(["b2", "b2a", "b2b"].map((i) => g(i, "label")), ["B2", "B2.1", "B2.2"]);
+  assert.deepEqual(["b1x", "b2a", "b2b"].map((i) => g(i, "lane")), [0, 1, 2]);
+  assert.deepEqual(["r", "a", "b1", "b2"].map((i) => g(i, "lane")), [0, 0, 0, 1]);  // 부모는 첫 자식과 같은 줄
+  assert.equal(g("l", "hue"), -1);
+  assert.notEqual(g("b1", "hue"), g("b2", "hue"));
+});
+
+test("dfsOrder: 목록 순서가 섞여 있어도 분기가 부모 뒤에 붙는다", () => {
+  const n = [{ id: "r", parent: null }, { id: "a", parent: "r" }, { id: "b1", parent: "a" }, { id: "b2", parent: "a" }, { id: "b1x", parent: "b1" }];
+  assert.deepEqual(dfsOrder(n), ["r", "a", "b1", "b1x", "b2"]);
+});
+
+test("moveSubtree: 노드와 뒤따르는 단계를 대상의 마지막 자식으로 옮긴다", () => {
+  const f = expand([st("s0", "a"), st("s1", "a"), st("s2", "a", "s0"), st("s3", "a")], K, "x.csv");  // s0→s1, s0→s2→s3
+  const r = moveSubtree(f, "s2", "s1");
+  assert.deepEqual([ids(r).join(), par(r).s2, par(r).s3], ["load-auto,s0,s1,s2,s3", "s1", "s2"]);
+  assert.equal(moveSubtree(f, "s2", "s3"), null);   // 자기 자손 밑으로는 못 감
+  assert.equal(moveSubtree(f, "s2", "s0"), null);   // 이미 s0의 마지막 자식 → 달라지는 것 없음
+  const up = moveSubtree(f, "s1", "load-auto");     // 자동 로드 밑으로 (새 분기)
+  assert.deepEqual([par(up).s1, par(up).s0], ["load-auto", "load-auto"]);
 });

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import __version__
 from .engine.export import export_step
 from .engine.jobs import JobManager
 from .engine.pipeline import Pipeline, Step, check_order
@@ -26,6 +27,7 @@ class StepIn(BaseModel):
     skill: str
     params: dict = Field(default_factory=dict)
     enabled: bool = True
+    parent: str | None = None
 
 
 class PipelineIn(BaseModel):
@@ -90,6 +92,10 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     def with_linked(ds: dict) -> dict:
         return {**ds, "linked": Path(ds["source_path"]).exists()}
+
+    @app.get("/api/version")
+    def version():
+        return {"version": __version__}
 
     # ---- skills
     @app.get("/api/skills")
@@ -167,9 +173,9 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     @app.put("/api/datasets/{id}/pipeline")
     def put_pipeline(id: str, body: PipelineIn):
-        ds_or_404(id)
-        pl = Pipeline(body.version, [Step(s.id, s.skill, s.params, s.enabled) for s in body.steps])
-        errs = check_order(pl, reg)
+        ds = ds_or_404(id)
+        pl = Pipeline(body.version, [Step(s.id, s.skill, s.params, s.enabled, s.parent) for s in body.steps])
+        errs = check_order(pl, reg, Path(ds["source_path"]))
         if len({s.id for s in pl.steps}) != len(pl.steps):
             errs.append("단계 id가 중복되었습니다")
         if errs:

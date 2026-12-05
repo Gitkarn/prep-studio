@@ -160,36 +160,81 @@ async function renderJobs() {
 }
 
 // ---- 내보내기
-function openExport() {
+// 현재 탭의 모든 카드를 한 줄씩 보여 주고, 체크한 카드마다 형식·폴더·이름을 정해 저장한다.
+// 카드의 '저장' 버튼은 그 카드만 체크된 채로 이 창을 연다.
+const exportReason = (it, o) => !o ? "실행 결과 없음" : o.status === "error" ? "오류로 결과 없음" : o.status === "blocked" ? "건너뜀" : !o.out_path?.endsWith(".parquet") ? "텍스트 결과(표 아님)" : "";
+
+export function openExport(preselect) {
   const S = X.S; if (!S.dataset) return X.toast("먼저 데이터셋을 선택하세요");
-  const steps = (S.outcomes.steps || []).filter((o) => o.out_path && o.out_path.endsWith(".parquet") && o.status !== "error");
-  modal("내보내기", (d, close) => {
+  const byId = new Map((S.outcomes.steps || []).map((o) => [o.step_id, o]));
+  const rows = X.view().map((it, i) => ({ it, i, o: byId.get(it.id) })).filter(({ it }) => !it.raw)
+    .map((r) => ({ ...r, reason: exportReason(r.it, r.o) }));
+  const ok = rows.filter((r) => !r.reason);
+  const want = new Set(Array.isArray(preselect) && preselect.length ? preselect : ok.length ? [ok.at(-1).it.id] : []);
+  const stem = S.dataset.source_path.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+  const m = modal("내보내기", (d, close) => {
     if (S.outcomes.mode !== "full") {
       d.append(el("p", "", "내보내기는 전체 행 실행 결과만 저장합니다. 지금 결과는 샘플입니다."));
       const a = el("div", "actions");
-      a.append(btn("닫기", close), btn("전체 실행 후 다시 열기", async () => { close(); await X.runNow("full"); if (X.S.outcomes.mode === "full") openExport(); }, "primary"));
+      a.append(btn("닫기", close), btn("전체 실행 후 다시 열기", async () => { close(); await X.runNow("full"); if (X.S.outcomes.mode === "full") openExport([...want]); }, "primary"));
       return d.append(a);
     }
-    const sel = el("select"); sel.id = "export-step";
-    steps.forEach((o) => { const op = el("option", "", `${o.step_id} — ${o.rows !== null ? fmtCount(o.rows) + "행" : ""}`); op.value = o.step_id; sel.append(op); });
-    sel.value = steps.at(-1)?.step_id;
-    const fmt = el("select"); fmt.id = "export-format"; ["parquet", "csv"].forEach((f) => { const o = el("option", "", f); o.value = f; fmt.append(o); });
-    const dir = el("input"); dir.type = "text"; dir.id = "export-dir"; dir.placeholder = "비우면 workspace/outputs/<데이터셋>/";
-    const name = el("input"); name.type = "text"; name.id = "export-name"; name.placeholder = "비우면 <원본이름>.prep";
-    const msg = el("p", "hint");
-    const go = async (overwrite) => {
+    if (S.dirty) d.append(el("p", "hint", "편집 후 아직 실행하지 않은 변경이 있습니다. 저장되는 것은 마지막 전체 실행 결과입니다."));
+    const grid = el("div", "export-grid"); grid.id = "export-grid";
+    const all = el("input"); all.type = "checkbox"; all.id = "export-all"; all.title = "모두 선택/해제";
+    grid.append(all, el("div", "head", "단계 (체크하면 오른쪽 칸을 설정할 수 있습니다)"), el("div", "head", "형식"), el("div", "head", "폴더"), el("div", "head", "이름"));
+    const R = rows.map((r) => {
+      const { it, i, o } = r, cb = el("input"); cb.type = "checkbox"; cb.dataset.stepId = it.id; cb.disabled = !!r.reason; cb.checked = !r.reason && want.has(it.id);
+      const label = el("label", "export-label" + (r.reason ? " off" : "")); cb.id = `export-cb-${it.id}`; label.htmlFor = cb.id;
+      const name = `${i}. ${it.implicit ? "로드(자동)" : it.skill?.name || it.step.skill}`;
+      label.append(el("strong", "", name));
+      if (it.branch) label.append(el("span", "branch-tag", `분기 ${it.branch}`));
+      label.append(el("span", "hint", r.reason ? ` ${r.reason}` : ` ${fmtCount(o.rows)}행 × ${o.columns.length}열 · ${it.id}${o.status === "disabled" ? " · 비활성 단계: 앞 단계와 같은 표" : ""}`));
+      const fmt = el("select"); ["parquet", "csv"].forEach((f) => { const op = el("option", "", f); op.value = f; fmt.append(op); });
+      const dir = el("input"); dir.type = "text"; dir.placeholder = "기본: workspace/outputs/…";
+      const nm = el("input"); nm.type = "text"; nm.value = `${stem}.${it.id}`; nm.title = "저장 파일은 <이름>.prep.<형식> 으로 만들어집니다";
+      const msg = el("div", "export-msg"); msg.dataset.stepId = it.id;
+      const sync = () => { [fmt, dir, nm].forEach((x) => { x.disabled = !cb.checked; }); };
+      cb.onchange = () => { sync(); count(); }; sync();
+      grid.append(cb, label, fmt, dir, nm, msg);
+      return { it, cb, fmt, dir, nm, msg, r, sync };
+    });
+    const go = el("button", "primary"); go.type = "button";
+    const count = () => { const n = R.filter((x) => x.cb.checked).length; go.textContent = `선택한 ${n}개 내보내기`; go.disabled = !n; all.checked = n > 0 && n === ok.length; };
+    all.onchange = () => { const on = all.checked; R.forEach((x) => { if (!x.r.reason) { x.cb.checked = on; x.sync(); } }); count(); };  // on을 먼저 잡아 둔다: count()가 all을 다시 계산하므로
+    // 한꺼번에 설정: 체크된 줄 전부에 같은 형식·폴더를 채운다
+    const bulk = el("div", "row"), bf = el("select"), bd = el("input");
+    ["parquet", "csv"].forEach((f) => { const op = el("option", "", f); op.value = f; bf.append(op); });
+    bd.type = "text"; bd.placeholder = "폴더 (비우면 기본)"; bd.id = "export-bulk-dir";
+    bulk.append(el("label", "", "선택한 줄 모두에"), bf, bd, btn("형식·폴더 적용", () => R.forEach((x) => { if (x.cb.checked) { x.fmt.value = bf.value; x.dir.value = bd.value; } })));
+    const run = async (x, overwrite) => {
+      x.msg.className = "export-msg"; x.msg.textContent = "저장 중…";
       try {
-        const r = await post(`/datasets/${S.active}/export`, { step_id: sel.value, format: fmt.value, dir: dir.value || null, name: name.value || null, overwrite });
-        msg.className = "ok-text"; msg.id = "export-result"; msg.textContent = `저장됨: ${r.data_path}`;
+        const r = await post(`/datasets/${S.active}/export`, { step_id: x.it.id, format: x.fmt.value, dir: x.dir.value || null, name: x.nm.value || null, overwrite });
+        x.msg.className = "export-msg ok-text"; x.msg.textContent = `저장됨: ${r.data_path}`; return true;
       } catch (e) {
-        if (e.status === 409 && !overwrite) { if (await confirmBox(`${e.message}\n같은 이름의 파일을 덮어쓸까요?`, "덮어쓰기")) return go(true); }
-        else { msg.className = "err-text"; msg.textContent = e.message; }
+        x.msg.className = "export-msg err-text"; x.msg.textContent = e.message;
+        if (e.status === 409 && !overwrite) x.msg.append(" ", btn("덮어쓰기", async () => { await run(x, true); }));
+        return false;
       }
     };
-    const row = (l, w) => { const r = el("div", "row"); r.append(el("label", "", l), w); return r; };
-    d.append(row("단계", sel), row("형식", fmt), row("폴더", dir), row("이름", name), msg);
-    const a = el("div", "actions"); a.append(btn("닫기", close), btn("내보내기", () => go(false), "primary")); d.append(a);
+    go.onclick = async () => {
+      const sel = R.filter((x) => x.cb.checked), seen = new Map();
+      R.forEach((x) => { x.msg.className = "export-msg"; x.msg.textContent = ""; });
+      for (const x of sel) {  // 같은 폴더·형식·이름이 겹치면 서로 덮어쓰게 되므로 먼저 막는다
+        const k = `${x.dir.value}|${x.fmt.value}|${x.nm.value}`;
+        if (seen.has(k)) { x.msg.className = "export-msg err-text"; x.msg.textContent = "다른 줄과 폴더·형식·이름이 같습니다. 이름을 바꿔 주세요"; return; }
+        seen.set(k, 1);
+      }
+      go.disabled = true;
+      for (const x of sel) await run(x, false);
+      count();
+    };
+    d.append(bulk, grid);
+    const a = el("div", "actions"); a.append(btn("닫기", close), go); d.append(a);
+    count();
   });
+  m.dialog.classList.add("wide");
 }
 
 // ---- 파이프라인 가져오기/내보내기
@@ -227,7 +272,7 @@ export function initDialogs(x) {
   X = x;
   const $ = (id) => document.getElementById(id);
   $("btn-add-file").onclick = openAddFile;
-  $("btn-batch").onclick = openBatch; $("btn-export").onclick = openExport; $("btn-jobs").onclick = () => openJobs();
+  $("btn-batch").onclick = openBatch; $("btn-export").onclick = () => openExport(); $("btn-jobs").onclick = () => openJobs();
   $("btn-settings").onclick = openSettings; $("btn-pipeline-export").onclick = exportPipeline;
   $("btn-pipeline-import").onclick = () => $("file-import").click();
   $("file-import").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) importPipeline(f); };

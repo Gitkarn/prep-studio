@@ -4,13 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>prep-studio</title>
+  <script>{const t=localStorage.getItem("prep-theme");if(["dark","light","dracula","nord"].includes(t))document.documentElement.dataset.theme=t}</script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header id="topbar">
-    <strong class="brand">prep-studio</strong>
-    <div id="dataset-tabs" role="tablist"></div>
-    <button id="btn-add-file" title="데이터 파일 연결">＋ 파일 추가</button>
+    <div class="brand-wrap"><strong class="brand"><span class="brand-a">prep</span><span class="brand-b">-studio</span></strong><small id="app-version" title="현재 버전"></small></div>
     <span class="spacer"></span>
     <button id="btn-batch" title="이 파이프라인을 여러 파일에 한 번에 적용">⇉ 일괄 적용</button>
     <button id="btn-export" title="단계 결과를 파일로 저장">⭳ 내보내기</button>
@@ -21,8 +20,15 @@
     <span id="mode-badge" class="badge"></span>
     <button id="btn-mode" title="샘플 모드: 편집 중 앞 N행만 빠르게 처리 / 전체 모드: 모든 행을 처리">샘플</button>
     <button id="btn-run" title="현재 모드로 파이프라인 실행">▶ 실행</button>
-    <button id="btn-theme" title="밝음/어두움">◐</button>
+    <select id="theme-select" aria-label="테마" title="테마">
+      <option value="dark">Dark</option><option value="light">Light</option><option value="dracula">Dracula</option><option value="nord">Nord</option>
+    </select>
   </header>
+  <nav id="tabbar" aria-label="작업 중인 파일">
+    <span class="tabbar-label">작업 파일</span>
+    <div id="dataset-tabs" role="tablist"></div>
+    <button id="btn-add-file" title="데이터 파일 연결">＋ 파일 추가</button>
+  </nav>
   <main id="layout">
     <aside id="skill-panel" aria-label="스킬">
       <input id="skill-search" type="search" placeholder="스킬 검색…" aria-label="스킬 검색">
@@ -31,6 +37,7 @@
     </aside>
     <section id="work">
       <div id="graph" aria-label="파이프라인 그래프"></div>
+      <div id="cards-bar"><span id="attach-info" hidden></span><span class="spacer"></span><button id="btn-clear-all" type="button" class="danger" title="전처리 단계를 모두 삭제합니다 (원본 파일은 그대로)">모두 삭제</button><button id="btn-collapse-all" type="button" title="모든 카드를 접습니다">▲ 모두 접기</button><button id="btn-expand-all" type="button" title="모든 카드를 펼칩니다">▼ 모두 펼치기</button></div>
       <div id="cards" aria-label="단계별 결과"></div>
     </section>
   </main>

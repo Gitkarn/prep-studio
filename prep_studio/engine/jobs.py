@@ -43,8 +43,14 @@ def _worker(root: str, skill_dirs: list, job_id: str, dataset_id: str, mode: str
             job.update(status="error", error=f"{bad.step_id}: {bad.error}")
         else:
             if export:
-                last = next(o for o in reversed(outcomes) if o.out_path and o.out_path.suffix == ".parquet")
-                job["outputs"].append(export_step(ws, dataset_id, last.step_id, "parquet", None, None, unique=True)["data_path"])
+                # 분기가 있으면 갈래마다 끝 단계(리프)를 내보낸다. 선형이면 마지막 표 단계 하나 (기존과 동일)
+                tables = [o for o in outcomes if o.out_path and o.out_path.suffix == ".parquet"]
+                used = {o.parent for o in tables}
+                leaves = [o for o in tables if o.step_id not in used]
+                stem = Path(ws.get_dataset(dataset_id)["source_path"]).stem
+                for o in leaves:
+                    name = f"{stem}.{o.step_id}" if len(leaves) > 1 else None
+                    job["outputs"].append(export_step(ws, dataset_id, o.step_id, "parquet", None, name, unique=True)["data_path"])
             job["status"] = "done"
     except Exception as e:
         job.update(status="error", error=f"{type(e).__name__}: {e}")

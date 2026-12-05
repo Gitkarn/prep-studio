@@ -26,6 +26,18 @@ def unique_path(path: Path, claim: bool = False) -> Path:
             i += 1
 
 
+def lineage(steps: list[dict], step_id: str) -> list[dict]:
+    """내보내는 단계까지의 경로(원본 쪽부터). 다른 분기의 단계는 포함하지 않는다. 옛 결과(parent 없음)는 목록 순서를 따른다."""
+    if not any("parent" in s for s in steps):
+        i = next(i for i, s in enumerate(steps) if s["step_id"] == step_id)
+        return steps[:i + 1]
+    by_id, out, cur = {s["step_id"]: s for s in steps}, [], step_id
+    while cur in by_id:
+        out.append(by_id[cur])
+        cur = by_id[cur].get("parent")
+    return out[::-1]
+
+
 def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Path | None, name: str | None,
                 overwrite: bool = False, *, unique: bool = False) -> dict:
     ds = ws.get_dataset(dataset_id)
@@ -63,7 +75,7 @@ def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Pat
         "pipeline": res.get("pipeline") or json.loads(ws.load_pipeline(dataset_id).to_json()),
         "source": {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns},
         "steps": [{"id": s["step_id"], "skill": s.get("skill"), "skill_version": s.get("skill_version"), "status": s["status"],
-                   "rows": s["rows"], "columns": len(s["columns"]), "warnings": s["warnings"]} for s in res["steps"]],
+                   "rows": s["rows"], "columns": len(s["columns"]), "warnings": s["warnings"]} for s in lineage(res["steps"], step_id)],
         "executed_at": res.get("finished_at"), "exported_at": time.time(),
     }
     meta.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")

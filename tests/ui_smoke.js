@@ -43,9 +43,33 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.locator('.card[data-step-id="s0"] label[data-name="freq"] input').check();
     await page.waitForSelector('.card[data-step-id="s0"].status-ok .chip.chg', { timeout: 15000 });
     assert(true, "컬럼 선택 후 자동 샘플 실행, 변경 컬럼 칩 표시");
+    const boxes = page.locator('.card[data-step-id="s0"] .checklist input[type=checkbox]');
+    await page.locator('.card[data-step-id="s0"]').getByRole("button", { name: "전체 선택" }).first().click();
+    assert((await boxes.count()) > 0 && (await page.locator('.card[data-step-id="s0"] .checklist input:checked').count()) === (await boxes.count()), "스킬 폼: 전체 선택");
+    await page.locator('.card[data-step-id="s0"]').getByRole("button", { name: "전체 해제" }).first().click();
+    assert((await page.locator('.card[data-step-id="s0"] .checklist input:checked').count()) === 0, "스킬 폼: 전체 해제");
+    await page.locator('.card[data-step-id="s0"] label[data-name="freq"] input').check();
+    await page.waitForSelector('.card[data-step-id="s0"].status-ok .chip.chg', { timeout: 15000 });
     assert(await page.locator("#graph g.node").count() === 3, "그래프 노드 3개");
+    const cardState = () => page.$$eval("#cards .card", (cs) => cs.map((c) => c.dataset.stepId + ":" + (c.classList.contains("collapsed") ? "c" : "o")).join(","));
+    assert((await cardState()) === "__raw__:c,load-auto:c,s0:o", "새 단계가 추가되면 그 카드만 펼치고 이전 카드는 자동으로 접힘: " + await cardState());
     await page.locator('.card[data-step-id="s0"] .collapse').click();
     assert(await page.locator('.card[data-step-id="s0"].collapsed').count() === 1, "카드 접기");
+    await page.click("#btn-expand-all");
+    assert(await page.locator("#cards .card.collapsed").count() === 0, "모두 펼치기");
+    await page.click("#btn-collapse-all");
+    assert(await page.locator("#cards .card:not(.collapsed)").count() === 0, "모두 접기");
+    assert((await page.locator('.card[data-step-id="s0"] .collapse').textContent()) === "펼치기", "모두 접기 후 개별 버튼 라벨 동기화");
+    await page.click("#btn-expand-all");
+    for (const t of ["light", "dracula", "nord", "dark"]) {
+      await page.selectOption("#theme-select", t);
+      assert((await page.evaluate(() => document.documentElement.dataset.theme)) === t, "테마 전환: " + t);
+    }
+    await page.selectOption("#theme-select", "nord"); await page.reload();
+    await page.waitForSelector('.card[data-step-id="load-auto"]');
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "nord", "테마가 새로고침 후에도 유지");
+    assert((await page.inputValue("#theme-select")) === "nord", "테마 선택 UI도 저장값을 반영");
+    await page.selectOption("#theme-select", "dark");
     // ---- 일괄 적용: 3개 중 1개는 컬럼 누락
     await page.click("#btn-batch");
     await page.fill("#batch-targets", [...others, bad].join("\n"));
@@ -70,11 +94,30 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.locator("#dataset-tabs .tab").first().click();
     await page.click("#btn-mode"); await page.waitForFunction(() => document.getElementById("btn-mode").textContent === "전체");
     await page.click("#btn-run"); await page.waitForFunction(() => document.getElementById("mode-badge").textContent.includes("전체"), null, { timeout: 30000 });
-    await page.click("#btn-export"); await page.fill("#export-dir", path.join(home, "out")); await page.fill("#export-name", "r");
-    await page.getByRole("button", { name: "내보내기", exact: true }).last().click(); await page.waitForSelector("#export-result");
-    await page.getByRole("button", { name: "내보내기", exact: true }).last().click();
-    await page.getByRole("button", { name: "덮어쓰기" }).waitFor();
-    await page.getByRole("button", { name: "취소" }).click();
+    // 카드의 '저장' 버튼: 그 카드만 체크된 내보내기 창이 열린다
+    await page.locator('.card[data-step-id="s0"] .save').click(); await page.waitForSelector("#export-grid");
+    assert((await page.$$eval("#export-grid input[data-step-id]:checked", (c) => c.map((x) => x.dataset.stepId).join())) === "s0", "카드 저장 버튼: 그 카드만 선택된 상태로 열림");
+    await page.getByRole("button", { name: "닫기" }).last().click();
+    // 상단 내보내기: 기본은 마지막 카드 하나. 폴더·이름을 정해 저장 → 같은 이름 재저장은 줄 안에서 덮어쓰기 확인
+    await page.click("#btn-export"); await page.waitForSelector("#export-grid");
+    await page.fill("#export-bulk-dir", path.join(home, "out")); await page.getByRole("button", { name: "형식·폴더 적용" }).click();
+    await page.locator("#export-grid input[type=text]:not([disabled])").nth(1).fill("r");
+    await page.getByRole("button", { name: /선택한 1개 내보내기/ }).click(); await page.waitForSelector(".export-msg.ok-text");
+    assert(fs.existsSync(path.join(home, "out", "r.prep.parquet")), "선택한 폴더·이름으로 저장됨");
+    await page.getByRole("button", { name: /선택한 1개 내보내기/ }).click();
+    await page.getByRole("button", { name: "덮어쓰기" }).click(); await page.waitForSelector(".export-msg.ok-text");
+    // 전체 선택: 모든 카드를 각자 이름으로 한 번에 저장, 같은 이름이 겹치면 막는다
+    await page.check("#export-all");
+    const nChecked = await page.locator("#export-grid input[data-step-id]:checked").count();
+    assert(nChecked >= 2, "전체 선택: 표 결과가 있는 모든 카드가 체크됨 (" + nChecked + ")");
+    await page.getByRole("button", { name: "형식·폴더 적용" }).click();  // 체크된 모든 줄에 같은 폴더
+    await page.locator("#export-grid input[type=text]:not([disabled])").nth(1).fill("same"); await page.locator("#export-grid input[type=text]:not([disabled])").nth(3).fill("same");
+    await page.getByRole("button", { name: /내보내기$/ }).last().click();
+    assert((await page.locator(".export-msg.err-text").allTextContents()).some((t) => t.includes("이름이 같습니다")), "같은 폴더·형식·이름이 겹치면 막음");
+    await page.locator("#export-grid input[type=text]:not([disabled])").nth(3).fill("other");
+    await page.getByRole("button", { name: /내보내기$/ }).last().click();
+    await page.waitForFunction((n) => document.querySelectorAll(".export-msg.ok-text").length === n, nChecked, { timeout: 30000 });
+    assert(fs.readdirSync(path.join(home, "out")).filter((f) => f.endsWith(".parquet")).length >= nChecked, "체크한 카드 수만큼 파일이 저장됨");
     await page.getByRole("button", { name: "닫기" }).last().click();
     // ---- 탭 전환 시 같은 단계 id(s0)라도 카드·폼이 새로 그려진다 (이전 데이터셋의 값이 남으면 안 됨)
     const api = (m, u, b) => fetch(`http://127.0.0.1:${PORT}/api${u}`, { method: m, headers: { "content-type": "application/json" }, body: b && JSON.stringify(b) }).then((r) => r.json());
@@ -90,6 +133,27 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.waitForFunction(() => document.querySelector('.card[data-step-id="s0"] .card-title')?.textContent === "정렬");
     assert(await page.locator('.card[data-step-id="s0"] label[data-name="freq"]').count() === 0, "탭 전환 후 이전 데이터셋의 폼이 남지 않음");
     await page.locator("#dataset-tabs .tab").first().click();
+    // ---- 파일마다 카드 접기 상태 기억: 1-접기 2-펼치기 3-접기 → 다른 탭에 다녀와도, 새로고침해도 유지
+    await page.waitForSelector('.card[data-step-id="s0"]');
+    await page.click("#btn-expand-all");
+    await page.locator('.card[data-step-id="__raw__"] .collapse').click();
+    await page.locator('.card[data-step-id="s0"] .collapse').click();
+    const mine = await cardState();
+    assert(/__raw__:c,load-auto:o,s0:c/.test(mine), "탭 A에서 접기/펼치기/접기 설정: " + mine);
+    await page.locator("#dataset-tabs .tab", { hasText: "other-sort" }).click();
+    await page.waitForFunction(() => document.querySelector('.card[data-step-id="s0"] .card-title')?.textContent === "정렬");
+    assert(/^__raw__:c,load-auto:c,s0:o$/.test(await cardState()), "처음 연 탭은 마지막 카드만 펼침: " + await cardState());
+    await page.locator('.card[data-step-id="s0"] .collapse').click();
+    await page.locator("#dataset-tabs .tab").first().click();
+    await page.waitForFunction(() => !document.querySelector('.card[data-step-id="s0"] .card-title')?.textContent.includes("정렬"));
+    assert((await cardState()) === mine, "탭을 다녀온 뒤에도 접기 상태 유지: " + await cardState());
+    await page.reload(); await page.waitForSelector('.card[data-step-id="s0"]');
+    assert((await cardState()) === mine, "새로고침 뒤에도 접기 상태 유지");
+    await page.locator("#dataset-tabs .tab", { hasText: "other-sort" }).click();
+    await page.waitForFunction(() => document.querySelector('.card[data-step-id="s0"] .card-title')?.textContent === "정렬");
+    assert(/s0:c$/.test(await cardState()), "다른 탭의 상태는 서로 독립");
+    await page.locator("#dataset-tabs .tab").first().click();
+    await page.click("#btn-expand-all");
     // ---- 파이프라인 JSON 내보내기 → 다시 가져오기: 단계 수 동일
     const n0 = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets`)).json())[0].id;
     const before = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets/${n0}/pipeline`)).json()).steps.length;
@@ -99,6 +163,60 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.waitForSelector("#toast:has-text('불러왔습니다')");
     const after = (await (await fetch(`http://127.0.0.1:${PORT}/api/datasets/${n0}/pipeline`)).json()).steps.length;
     assert(before === after && after === JSON.parse(fs.readFileSync(f, "utf8")).steps.length, "파이프라인 내보내기→가져오기 단계 수 동일");
+    // ---- 버전 표시 · 파일 탭
+    assert((await page.textContent("#app-version")) === "v" + (await api("GET", "/version")).version, "좌상단에 버전 표시");
+    assert(await page.locator("#dataset-tabs .tab-item.active").count() === 1 && (await page.locator("#dataset-tabs .tab-item.active .tab-ext").textContent()).toLowerCase() === "csv", "활성 탭 하나 + 확장자 표시");
+    // ---- 분기: A에서 B1/B2로 갈라지는 병렬 파이프라인
+    fs.copyFileSync(csv, path.join(home, "br.csv"));
+    const br = await api("POST", "/datasets", { path: path.join(home, "br.csv"), name: "branchy" });
+    await api("PUT", `/datasets/${br.id}/pipeline`, { steps: [{ id: "s0", skill: "sort", params: { by: [{ column: "time" }] }, enabled: true }] });
+    await page.reload();
+    await page.locator("#dataset-tabs .tab", { hasText: "branchy" }).click();
+    await page.waitForSelector('.card[data-step-id="s0"]');
+    const saved = async () => { await sleep(900); return (await api("GET", `/datasets/${br.id}/pipeline`)).steps.map((x) => `${x.id}<${x.parent ?? ""}`).join(); };
+    const tags = () => page.$$eval(".branch-tag", (e) => e.map((x) => x.textContent).filter(Boolean).join());
+    await page.locator('.card[data-step-id="s0"] details.menu summary').click();
+    await page.getByRole("button", { name: "분기로 복제" }).click();
+    assert((await saved()) === "s0<,s1<load-auto" && (await page.locator("#graph g.node").count()) === 4, "분기로 복제: 같은 부모(자동 로드)에서 갈라진 형제 단계");
+    assert((await tags()) === "분기 B1,분기 B2", "카드에 분기 태그: " + await tags());
+    assert(await page.locator('.card[data-step-id="s0"] > header .remove').count() === 1 && await page.locator('.card[data-step-id="load-auto"] .remove, .card[data-step-id="__raw__"] .remove').count() === 0, "삭제 버튼: 일반 단계에만 (자동 로드·raw 제외)");
+    assert((await cardState()) === "__raw__:c,load-auto:c,s0:c,s1:o", "분기 추가 시 새 카드만 펼침: " + await cardState());
+    await page.locator('.card[data-step-id="load-auto"] details.menu summary').click();
+    await page.getByRole("button", { name: "여기서 분기 추가" }).click();
+    assert(await page.locator("#attach-info").isVisible(), "분기 지정 안내 표시");
+    await page.locator("#skill-list .skill-item", { hasText: "정렬" }).first().click();
+    assert((await saved()) === "s0<,s1<load-auto,s2<load-auto" && !(await page.locator("#attach-info").isVisible()), "카드 메뉴로 지정한 분기 추가 (지정은 한 번 쓰면 해제)");
+    assert(await page.locator("#graph g.node").count() === 5 && (await tags()) === "분기 B1,분기 B2,분기 B3", "그래프 노드 5개, 분기 3개");
+    // 실행: 실패한 분기(s2: 정렬 기준 없음)가 형제 분기를 막지 않는다
+    const jobsBefore = (await api("GET", "/jobs")).filter((j) => j.dataset_id === br.id).length;
+    await page.click("#btn-run");  // 이전 자동 실행의 오류 표시가 남아 있을 수 있으니, 새 작업이 끝날 때까지 기다린 뒤 화면을 본다
+    while (true) { const js = (await api("GET", "/jobs")).filter((j) => j.dataset_id === br.id); if (js.length > jobsBefore && js.every((j) => ["done", "error", "cancelled"].includes(j.status))) break; await sleep(200); }
+    await page.waitForFunction(() => !document.querySelector(".card.status-running, .card.status-stale") && document.querySelector('.card[data-step-id="s2"].status-error'), null, { timeout: 30000 });
+    assert(await page.locator('.card[data-step-id="s0"].status-ok, .card[data-step-id="s1"].status-ok').count() === 2, "한 분기가 실패해도 다른 분기는 완료");
+    assert(await page.locator('#graph g.node.error').count() === 1, "그래프에서 실패 노드만 오류 표시");
+    await page.locator('.card[data-step-id="s1"] > header .remove').click();
+    assert((await saved()) === "s0<,s2<load-auto", "분기 삭제");
+    // 내보내기 목록에서 분기를 구별할 수 있다 (카드 번호 · 스킬 이름 · 분기 · id)
+    if ((await page.textContent("#btn-mode")) !== "전체") await page.click("#btn-mode");
+    await page.click("#btn-run"); await page.waitForFunction(() => document.getElementById("mode-badge").textContent.includes("전체"), null, { timeout: 30000 });
+    await page.click("#btn-export"); await page.waitForSelector("#export-grid");
+    const labels = await page.locator(".export-label").allTextContents();
+    assert(labels.some((t) => /2\. 정렬분기 B1.*s0/.test(t)), "내보내기 목록에 카드 번호·분기·id 표시: " + JSON.stringify(labels));
+    assert(labels.some((t) => t.includes("오류로 결과 없음")) && (await page.locator('#export-grid input[data-step-id="s2"]').isDisabled()), "결과가 없는 카드는 이유와 함께 비활성");
+    await page.getByRole("button", { name: "닫기" }).last().click();
+    // ---- 그래프에서 노드 이동(끌어다 놓기)·삭제, 모든 카드 삭제
+    const center = async (id) => { const bb = await page.locator(`#graph .node[data-step-id="${id}"] rect`).first().boundingBox(); return { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 }; };
+    const [from, to] = [await center("s2"), await center("s0")];
+    await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 5 }); await page.mouse.move(to.x, to.y, { steps: 5 });
+    assert(await page.locator("#graph .node.drop-ok").count() === 1, "끌어서 놓을 수 있는 대상 노드가 강조됨");
+    await page.mouse.up();
+    assert((await saved()) === "s0<,s2<", "노드를 끌어다 놓아 이동: s2가 s0 뒤로 (분기 → 직렬)");
+    await page.locator('#graph .node[data-step-id="s2"]').hover(); await page.locator('#graph .node[data-step-id="s2"] .node-del').click();
+    assert((await saved()) === "s0<", "그래프 노드의 삭제 버튼");
+    assert(await page.locator('#graph .node[data-step-id="load-auto"] .node-del, #graph .node[data-step-id="__raw__"] .node-del').count() === 0, "자동 로드·raw 노드에는 삭제 버튼 없음");
+    await page.click("#btn-clear-all"); await page.locator("dialog button.primary", { hasText: "모두 삭제" }).click();
+    assert((await saved()) === "" && await page.locator("#cards .card").count() === 2, "모든 카드 삭제: 단계가 비고 raw·자동 로드만 남음");
+    assert(errors.length === 0, "분기 시나리오 중 페이지 오류 없음 " + errors.join("|"));
     assert(errors.length === 0, "페이지 오류 없음 " + errors.join("|"));
   } finally { await browser?.close(); srv.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 })().catch((e) => { console.error(e.message); srv.kill(); process.exit(1); });

@@ -55,6 +55,19 @@ def test_batch_one_bad_file_others_finish(jm, ws, mk, write_csv):
     assert len([p for k in kids for p in k["outputs"]]) == 2 and all(Path(p).exists() for k in kids for p in k["outputs"])
 
 
+def test_batch_exports_every_branch_leaf(jm, ws, mk, write_csv):
+    from prep_studio.engine.pipeline import Pipeline, Step
+    src = mk(write_csv("s.csv", "a\n1\n"), [("addcol", {"name": "c"})])
+    ws.save_pipeline(src, Pipeline(steps=[Step("s0", "addcol", {"name": "c"}), Step("b1", "addcol", {"name": "x"}, True, "s0"),
+                                          Step("b2", "noop", {}, True, "s0")]))
+    b = wait(jm, jm.submit_batch(src, [str(write_csv("t1.csv", "a\n1\n2\n"))], "copy_run"))
+    outs = [p for c in b["children"] for p in jm.get(c)["outputs"]]
+    assert b["status"] == "done" and sorted(Path(p).name for p in outs) == ["t1.b1.prep.parquet", "t1.b2.prep.parquet"]
+    import json
+    meta = json.loads(Path(outs[0]).with_suffix(".json").read_text(encoding="utf-8"))
+    assert [s["id"] for s in meta["steps"]][:2] == ["load-auto", "s0"] and len(meta["steps"]) == 3  # 다른 분기는 제외
+
+
 def test_preflight_reports_schema_mismatch(jm, mk, write_csv):
     src = mk(write_csv("s.csv", "a\n1\n"), [("needcol", {"col": "a"})])
     res = jm.preflight(src, _targets(write_csv))

@@ -42,7 +42,14 @@ function widget(p, value, schema, set) {
         l.append(c, document.createTextNode(n)); l.dataset.name = n; list.append(l);
       });
       q.oninput = () => list.querySelectorAll("label").forEach((l) => { l.hidden = !!q.value && !l.dataset.name.toLowerCase().includes(q.value.toLowerCase()); });
-      box.append(q, list);
+      // 전체 선택/해제: 검색으로 걸러진 상태면 보이는 컬럼에만 적용한다 (한 번의 변경으로 저장)
+      const bulk = (on) => {
+        list.querySelectorAll("label").forEach((l) => { if (!l.hidden) { l.firstChild.checked = on; on ? cur.add(l.dataset.name) : cur.delete(l.dataset.name); } });
+        set(names.filter((x) => cur.has(x)));
+      };
+      const tools = el("div", "checklist-tools"), mkBtn = (t, on) => { const b = el("button", "link", t); b.type = "button"; b.onclick = () => bulk(on); return b; };
+      tools.append(mkBtn("전체 선택", true), mkBtn("전체 해제", false));
+      box.append(q, tools, list);
       return box;
     }
     case "strs": return textInput((value || []).join(", "), (v) => set(csv(v)), "쉼표로 구분");

@@ -1,9 +1,10 @@
 import { get } from "./api.js";
 import { buildForm } from "./form.js";
 import { appendRows, filterColumns, renderTable } from "./table.js";
-import { columnDiff, fmtCount, formSig } from "./logic.js";
+import { columnDiff, fmtCount, formSig, planCollapse } from "./logic.js";
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const exportReason = (it) => { const o = it.outcome; return !o ? "아직 실행하지 않았습니다" : o.status === "error" ? "오류로 결과가 없습니다" : o.status === "blocked" ? "건너뛴 단계입니다" : !o.out_path?.endsWith(".parquet") ? "표가 아닌 텍스트 결과입니다" : ""; };
 const NUMS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
 const STATUS_TEXT = { ok: "완료", error: "오류", running: "실행 중", stale: "대기", blocked: "건너뜀", disabled: "비활성" };
 const num = (i) => NUMS[i] || `${i + 1}.`;
@@ -11,26 +12,45 @@ const num = (i) => NUMS[i] || `${i + 1}.`;
 function menu(ctx, it) {
   const d = el("details", "menu"), items = el("div", "items");
   d.append(el("summary", "", "⋮"), items);
-  const mk = (label, fn) => { const b = el("button", "", label); b.type = "button"; b.onclick = () => { d.open = false; fn(); }; items.append(b); };
-  mk("위로", () => ctx.actions.moveStep(it.id, -1)); mk("아래로", () => ctx.actions.moveStep(it.id, 1));
-  mk("복제", () => ctx.actions.duplicateStep(it.id)); mk("삭제", () => ctx.actions.removeStep(it.id));
+  const mk = (label, fn, title) => { const b = el("button", "", label); b.type = "button"; if (title) b.title = title; b.onclick = () => { d.open = false; fn(); }; items.append(b); };
+  if (!it.implicit) { mk("위로", () => ctx.actions.moveStep(it.id, -1)); mk("아래로", () => ctx.actions.moveStep(it.id, 1)); mk("복제", () => ctx.actions.duplicateStep(it.id), "이 단계 바로 뒤에 같은 단계를 한 번 더 (직렬)"); }
+  if (it.skill?.kind === "table") mk("분기로 복제", () => ctx.actions.branchStep(it.id), "같은 입력에서 갈라지는 병렬 분기로 복제합니다 (파라미터만 바꿔 비교할 때)");
+  if (it.skill?.kind !== "text") mk("여기서 분기 추가", () => ctx.actions.attachHere(it.id), "다음에 고른 스킬을 이 단계에서 갈라지는 새 분기로 추가합니다");
   return d;
 }
+
+// 파일(dataset)별 카드 접기 상태: { [datasetId]: { ids, c } } — 탭을 오가거나 새로고침해도 유지
+const KEY = "prep-card-collapse";
+let store; try { store = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { store = {}; }
+let curDs = null;
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* 저장 실패는 무시 (이번 세션만 유지) */ } };
+function paint(a, on) { a.classList.toggle("collapsed", on); a.querySelector(".collapse").textContent = on ? "펼치기" : "접기"; }
+function setCollapsed(a, on) { paint(a, on); if (store[curDs]) { store[curDs].c[a.dataset.stepId] = on; save(); } }
+export function setAllCollapsed(on) { document.querySelectorAll("#cards .card").forEach((a) => setCollapsed(a, on)); }
 
 function buildCard(ctx, it) {
   const a = el("article", "card"); a.dataset.stepId = it.id;
   const head = el("header");
   const title = el("span", "card-title");
-  head.append(el("span", "num"), title, el("span", "status-text"));
+  head.append(el("span", "lane-dot"), el("span", "num"), el("span", "branch-tag"), title);
+  if (!it.raw && !it.implicit) {  // 번호·제목 바로 오른쪽의 삭제 버튼 (자동 로드와 raw는 지울 수 없다)
+    const rm = el("button", "remove", "삭제"); rm.type = "button"; rm.title = "이 단계를 삭제합니다 (뒤따르는 단계는 이 단계의 부모에 이어 붙습니다)";
+    rm.onclick = () => ctx.actions.removeStep(it.id);
+    head.append(rm);
+  }
+  head.append(el("span", "spacer"), el("span", "status-text"));
   if (!it.raw) {
     const tg = el("label", "toggle"), cb = el("input", "enabled"); cb.type = "checkbox";
     cb.onchange = () => ctx.actions.toggleStep(it.id, cb.checked);
     tg.append(cb, document.createTextNode(" 사용"));
-    head.append(tg);
-    if (!it.implicit) head.append(menu(ctx, it));
+    head.append(tg, menu(ctx, it));
+  }
+  if (!it.raw) {
+    const sv = el("button", "save", "저장"); sv.type = "button"; sv.onclick = () => ctx.actions.exportStep(it.id);
+    head.append(sv);
   }
   const col = el("button", "collapse", "접기"); col.type = "button";
-  col.onclick = () => { a.classList.toggle("collapsed"); col.textContent = a.classList.contains("collapsed") ? "펼치기" : "접기"; };
+  col.onclick = () => setCollapsed(a, !a.classList.contains("collapsed"));
   head.append(col);
   head.addEventListener("click", (e) => { if (!e.target.closest("button, input, summary, label")) ctx.actions.select(it.id, false); });
   const body = el("div", "body");
@@ -53,11 +73,21 @@ function summaryText(it) {
 }
 
 function refreshOne(ctx, a, it, idx) {
-  a.className = `card status-${it.status}${a.classList.contains("collapsed") ? " collapsed" : ""}${it.step && !it.step.enabled ? " disabled-step" : ""}${ctx.S.selected === it.id ? " selected" : ""}`;
+  a.className = `card status-${it.status}${a.classList.contains("collapsed") ? " collapsed" : ""}${it.step && !it.step.enabled ? " disabled-step" : ""}${ctx.S.selected === it.id ? " selected" : ""}${ctx.S.attach === it.id ? " attach-target" : ""}`;
+  a.style.setProperty("--bd", it.bdepth);
+  a.style.setProperty("--lane", it.hue >= 0 ? `var(--lane${it.hue % 6})` : "transparent");
+  a.querySelector(".lane-dot").hidden = it.hue < 0;
+  const tag = a.querySelector(".branch-tag");
+  tag.textContent = it.branch ? `분기 ${it.branch}` : ""; tag.title = it.branch && it.fork ? `${num(it.fork - 1)}에서 갈라진 분기 ${it.branch}` : "";
   a._title.textContent = it.raw ? `raw · ${it.sub}` : `${it.implicit ? "로드 (자동)" : it.skill?.name || it.step.skill}`;
-  a.querySelector(".num").textContent = it.raw ? "▶" : num(idx - 1);
+  const n = a.querySelector(".num"); n.textContent = it.raw ? "▶" : num(idx - 1); n.title = it.raw ? "" : `단계 id: ${it.id} (일괄 적용 결과 파일명에 쓰입니다)`;
   a.querySelector(".status-text").textContent = STATUS_TEXT[it.status] || "";
   const cb = a.querySelector(".enabled"); if (cb) cb.checked = it.step.enabled;
+  const sv = a.querySelector(".save");
+  if (sv) {  // 이 카드의 결과 표를 바로 저장: 표 결과가 있을 때만
+    const why = exportReason(it);
+    sv.disabled = !!why; sv.title = why ? `저장할 수 없음: ${why}` : "이 단계의 결과 표를 파일로 저장 (형식·폴더·이름을 정합니다)";
+  }
   const slot = a.querySelector(".form-slot");
   if (!it.raw && it.skill) {
     const sig = formSig(ctx.S.active, it);
@@ -121,11 +151,15 @@ export function renderCards(ctx) {
   const old = new Map([...host.querySelectorAll(".card")].map((c) => [c.dataset.stepId, c]));
   host.replaceChildren();
   if (!items.length) { host.append(el("div", "empty", "왼쪽에서 파일을 추가하세요")); return; }
+  curDs = ctx.S.active;
+  const plan = store[curDs] = planCollapse(store[curDs], items.map((it) => it.id), items.filter((it) => !it.raw && !it.implicit).length);
+  save();
   items.forEach((it, i) => {
     const a = old.get(it.id) && old.get(it.id)._built === it.implicit ? old.get(it.id) : buildCard(ctx, it);
     a._built = it.implicit; a.dataset.stepId = it.id;
     host.append(a);
     refreshOne(ctx, a, it, i);
+    paint(a, plan.c[it.id]);
   });
 }
 

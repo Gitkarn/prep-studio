@@ -10,7 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from ..skills.base import RunCtx, SkillResult
-from .pipeline import check_order, with_default_load
+from .pipeline import check_order, resolve_parents, with_default_load
 from .resources import DuckConfig, connect
 from .sqlutil import IN, qs
 from .workspace import Workspace, write_json
@@ -31,6 +31,7 @@ class StepOutcome:
     cached: bool = False
     skill: str | None = None
     skill_version: int | None = None
+    parent: str | None = None  # 입력을 받은 단계 id (None=원본). 분기 구조를 결과에서 복원하는 데 쓴다
 
     def to_json(self) -> dict:
         d = dict(self.__dict__)
@@ -102,53 +103,58 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
     n_sample = (sample_rows or ws.settings.sample_rows) if mode == "sample" else None
     con = connect(cfg)
     outcomes: list[StepOutcome] = []
-    cur, cur_key, failed, first = src, source_key(src), False, True
+    # 노드별 상태: id -> (결과 경로, 캐시 키, 실패 여부, 샘플링이 이미 적용됐는지). 분기마다 독립이다.
+    root = (src, source_key(src), False, False)
+    state: dict[str, tuple] = {}
 
     def emit(o: StepOutcome):
         outcomes.append(o)
         if on_step:
             on_step(o)
 
-    for step in pl.steps:
+    for step, par in zip(pl.steps, resolve_parents(pl.steps)):
+        cur, cur_key, failed, sampled = state[par] if par else root
         if failed:
-            emit(StepOutcome(step.id, "blocked"))
+            state[step.id] = (cur, cur_key, True, sampled)
+            emit(StepOutcome(step.id, "blocked", parent=par))
             continue
         if not step.enabled and reg.get(step.skill).kind == "load":
-            failed = True  # 로드를 끄면 이후 단계가 원본 텍스트를 표로 읽게 된다
-            emit(StepOutcome(step.id, "error", error="로드 단계는 끌 수 없습니다 (삭제하거나 다른 로드 스킬로 바꾸세요)", skill=step.skill))
+            state[step.id] = (cur, cur_key, True, sampled)  # 로드를 끄면 이 분기의 이후 단계가 원본 텍스트를 표로 읽게 된다
+            emit(StepOutcome(step.id, "error", error="로드 단계는 끌 수 없습니다 (삭제하거나 다른 로드 스킬로 바꾸세요)", skill=step.skill, parent=par))
             continue
         if not step.enabled:
-            o = StepOutcome(step.id, "disabled", cur_key, cur)
+            o = StepOutcome(step.id, "disabled", cur_key, cur, parent=par)
             if cur.suffix == ".parquet":
                 o.rows, o.columns = _count(con, cur), _describe(con, cur)
+            state[step.id] = (cur, cur_key, False, sampled)
             emit(o)
             continue
         t0 = time.time()
         try:
             skill = reg.get(step.skill)
-            key = step_key(cur_key, skill.id, skill.version, step.params, mode, n_sample if first else None, skill.cache_extra(step.params))
+            rows_cap = None if sampled else n_sample
+            key = step_key(cur_key, skill.id, skill.version, step.params, mode, rows_cap, skill.cache_extra(step.params))
             out = ws.cache_dir / f"{key}{'.txt' if skill.kind == 'text' else '.parquet'}"
             meta = ws.cache_dir / f"{key}.json"
             cached = out.exists() and meta.exists()
             if cached:
                 res = json.loads(meta.read_text(encoding="utf-8"))
             else:
-                r = _execute_step(ws, skill, step, cur, out, n_sample if first else None, con)
+                r = _execute_step(ws, skill, step, cur, out, rows_cap, con)
                 res = {"warnings": r.warnings, "stats": r.stats}
                 write_json(meta, res)
-            first = False
             o = StepOutcome(step.id, "ok", key, out, warnings=res["warnings"], stats=res["stats"], cached=cached,
-                            skill=skill.id, skill_version=skill.version)
+                            skill=skill.id, skill_version=skill.version, parent=par)
             if out.suffix == ".parquet":
                 o.rows, o.columns = _count(con, out), _describe(con, out)
                 if not o.columns:
                     raise ValueError("결과에 컬럼이 없습니다 (빈 파일이거나 모든 컬럼이 제거됨)")
             o.seconds = time.time() - t0
-            cur, cur_key = out, key
+            state[step.id] = (out, key, False, True)
             emit(o)
-        except Exception as e:  # 한 단계의 실패가 서버/워커를 죽이지 않는다
-            failed = True
-            emit(StepOutcome(step.id, "error", error=(str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"), seconds=time.time() - t0, skill=step.skill))
+        except Exception as e:  # 한 단계의 실패가 서버/워커를 죽이지 않는다 (같은 분기의 뒤 단계만 건너뜀)
+            state[step.id] = (cur, cur_key, True, sampled)
+            emit(StepOutcome(step.id, "error", error=(str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"), seconds=time.time() - t0, skill=step.skill, parent=par))
     ws.save_outcomes(dataset_id, {"mode": mode, "sample_rows": n_sample, "finished_at": time.time(),
                                   "pipeline": json.loads(user_pl.to_json()),  # 내보내기 메타는 실행 당시 파이프라인을 기록한다
                                   "steps": [o.to_json() for o in outcomes]})

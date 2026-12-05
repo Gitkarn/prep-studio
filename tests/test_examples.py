@@ -79,3 +79,18 @@ def test_examples_run_end_to_end(jm, tmp_path):
     j = wait(m, m.submit_run(ev["id"], "full", export=True))
     cols = [d[0] for d in duckdb.connect().execute(f"SELECT * FROM read_parquet({qs(j['outputs'][0])})").description]
     assert j["status"] == "done" and len(rows(j["outputs"][0])) == 6 and any("load" in c for c in cols)
+
+
+def test_branch_example_exports_every_branch(jm, tmp_path):
+    """s1(숫자 추출)에서 minmax / zscore 두 갈래로 갈라지고, 갈래마다 결과 파일이 하나씩 나온다."""
+    ws, m = jm
+    f = load_make()(tmp_path / "data")
+    ds = ws.create_dataset(f["sample_a"])
+    ws.save_pipeline(ds["id"], pipeline("branch_normalize"))
+    j = wait(m, m.submit_run(ds["id"], "full", export=True))
+    assert j["status"] == "done" and len(j["outputs"]) == 2
+    by = {Path(p).name.split(".")[1]: rows(p) for p in j["outputs"]}
+    assert sorted(by) == ["s2", "s3"]
+    assert [r[2] for r in by["s2"]] == [0.0, 0.5, 1.0]
+    assert [round(r[2], 3) for r in by["s3"]] == [-1.225, 0.0, 1.225]
+    assert [r[1] for r in by["s2"]] == [r[1] for r in by["s3"]] == [1_600_000.0, 1_700_000.0, 1_800_000.0]

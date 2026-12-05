@@ -158,3 +158,8 @@ def test_raw_preview_caps_line_length(client, write_csv):
     ds = mkds(client, p)
     r = client.get(f"/api/datasets/{ds}/raw")
     assert r.status_code == 200 and all(len(l) <= 70_000 for l in r.json()["lines"]) and len(r.content) < 150_000
+
+
+def test_version_endpoint(client):
+    from prep_studio import __version__
+    assert client.get("/api/version").json() == {"version": __version__}
