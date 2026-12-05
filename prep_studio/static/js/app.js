@@ -278,7 +278,10 @@ function observeCards() {
 
 // ---- 시작
 async function init() {
-  get("/version").then((v) => { document.getElementById("app-version").textContent = "v" + v.version; }).catch(() => {});
+  get("/version").then((v) => { document.getElementById("app-version").textContent = "v" + v.version; }).catch(() => {
+    // 화면(정적 파일)은 최신인데 서버가 옛 코드로 계속 떠 있으면 이 API가 없다: 조용히 숨기지 말고 알려 준다
+    const b = document.getElementById("app-version"); b.textContent = "서버 재시작 필요"; b.title = "화면은 최신 버전인데 서버가 이전 코드로 실행 중입니다. 서버를 껐다가 다시 시작하세요";
+  });
   const sel = document.getElementById("theme-select");
   sel.value = document.documentElement.dataset.theme;
   sel.onchange = () => { document.documentElement.dataset.theme = sel.value; localStorage.setItem("prep-theme", sel.value); };
