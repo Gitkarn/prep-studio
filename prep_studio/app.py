@@ -1,6 +1,8 @@
 import dataclasses
+import gzip
 import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -9,12 +11,15 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+import duckdb
 
 from . import __version__
 from .engine.export import export_step
-from .engine.jobs import JobManager
+from .engine.jobs import PREFLIGHT, JobManager
 from .engine.pipeline import Pipeline, Step, check_order
 from .engine.runner import preview
+from .engine.sqlutil import qs
+from .skills.load_excel import load_excel_ext
 from .engine.workspace import Workspace
 from .skills.registry import Registry
 
@@ -22,12 +27,15 @@ HERE = Path(__file__).parent
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 
 
+STEP_ID = r"^[A-Za-z0-9_-]{1,64}$"  # 일괄 실행 결과 파일명에 들어가므로 경로 문자를 막는다
+
+
 class StepIn(BaseModel):
-    id: str
+    id: str = Field(pattern=STEP_ID)
     skill: str
     params: dict = Field(default_factory=dict)
     enabled: bool = True
-    parent: str | None = None
+    parent: str | None = Field(default=None, pattern=STEP_ID)
 
 
 class PipelineIn(BaseModel):
@@ -93,6 +101,19 @@ def create_app(home: Path | None = None) -> FastAPI:
     def with_linked(ds: dict) -> dict:
         return {**ds, "linked": Path(ds["source_path"]).exists()}
 
+    def visible_datasets() -> list[dict]:  # 사전 검사용 임시 데이터셋은 목록에 보이지 않는다
+        return [d for d in ws.list_datasets() if d["name"] != PREFLIGHT]
+
+    def source_sig(path: Path) -> dict | None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+    def cache_keys(id: str) -> set[str]:
+        return {s["cache_key"] for m in (None, "full") for s in ws.load_outcomes(id, m)["steps"] if s.get("cache_key")}
+
     @app.get("/api/version")
     def version():
         return {"version": __version__}
@@ -110,7 +131,7 @@ def create_app(home: Path | None = None) -> FastAPI:
     # ---- datasets
     @app.get("/api/datasets")
     def datasets():
-        return [with_linked(d) for d in ws.list_datasets()]
+        return [with_linked(d) for d in visible_datasets()]
 
     @app.post("/api/datasets")
     def add_dataset(body: DatasetIn):
@@ -121,7 +142,9 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     @app.post("/api/datasets/upload")
     async def upload(file: UploadFile = File(...)):
-        name = re.sub(r"[\\/]", "_", file.filename or "upload")
+        name = re.sub(r"[\\/]", "_", file.filename or "upload").strip()
+        if name in ("", ".", ".."):
+            name = "upload"
         d = ws.uploads_dir / uuid.uuid4().hex[:8]
         d.mkdir()
         dest = d / name
@@ -133,7 +156,7 @@ def create_app(home: Path | None = None) -> FastAPI:
     @app.get("/api/recent")
     def recent():
         seen, out = set(), []
-        for d in reversed(ws.list_datasets()):
+        for d in reversed(visible_datasets()):
             if d["source_path"] not in seen:
                 seen.add(d["source_path"])
                 out.append({"path": d["source_path"], "name": d["name"]})
@@ -144,7 +167,8 @@ def create_app(home: Path | None = None) -> FastAPI:
         ds = ds_or_404(id)
         return {"dataset": ds, "linked": Path(ds["source_path"]).exists(),
                 "pipeline": pl_json(id),
-                "outcomes": ws.load_outcomes(id)}
+                "outcomes": ws.load_outcomes(id), "full_outcomes": ws.load_outcomes(id, "full"),
+                "source_sig": source_sig(Path(ds["source_path"]))}  # 실행 뒤 원본이 바뀌었는지 화면이 판단한다
 
     @app.patch("/api/datasets/{id}")
     def rename(id: str, body: dict):
@@ -153,8 +177,17 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     @app.delete("/api/datasets/{id}")
     def delete(id: str):
-        ds_or_404(id)
+        ds = ds_or_404(id)
+        # 다른 데이터셋이 같이 쓰지 않는 캐시와 업로드 사본을 함께 지운다
+        others = [d for d in ws.list_datasets() if d["id"] != id]
+        keys = cache_keys(id) - {k for d in others for k in cache_keys(d["id"])}
         ws.delete_dataset(id)
+        for f in ws.cache_dir.iterdir():
+            if f.name.split(".")[0] in keys:
+                f.unlink(missing_ok=True)
+        src = Path(ds["source_path"])
+        if src.parent.parent == ws.uploads_dir and not any(d["source_path"] == ds["source_path"] for d in others):
+            shutil.rmtree(src.parent, ignore_errors=True)
         return {"ok": True}
 
     @app.post("/api/datasets/{id}/relink")
@@ -195,7 +228,7 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     def lines_of(path: Path, n: int) -> dict:
         out = []
-        with open(path, "rb") as f:
+        with (gzip.open if path.suffix.lower() == ".gz" else open)(path, "rb") as f:
             for _ in range(n):  # 한 줄이 수백 MB인 minified JSON도 응답이 커지지 않게 줄 길이를 자른다
                 line = f.readline(65536)
                 if not line:
@@ -214,7 +247,18 @@ def create_app(home: Path | None = None) -> FastAPI:
             raise HTTPException(409, "source 파일 연결이 끊겼습니다")
         if src.suffix.lower() in (".parquet", ".pq"):
             return {"kind": "table", **preview(src, 0, lines)}
-        return lines_of(src, lines)
+        if src.suffix.lower() == ".xlsx":  # 바이너리라 줄로 보여 줄 수 없다: 첫 시트 앞부분을 문자열 그대로
+            try:
+                with duckdb.connect() as con:
+                    load_excel_ext(con)
+                    rows = con.execute(f"SELECT * FROM read_xlsx({qs(str(src))}, header=false, all_varchar=true) LIMIT {int(lines)}").fetchall()
+            except (ValueError, duckdb.Error) as e:
+                return {"kind": "text", "lines": [f"Excel 미리보기를 만들 수 없습니다: {e}"]}
+            return {"kind": "text", "lines": ["\t".join("" if v is None else v for v in r) for r in rows]}
+        try:
+            return lines_of(src, lines)
+        except (OSError, EOFError) as e:  # 깨진 gz 등
+            return {"kind": "text", "lines": [f"미리보기를 읽을 수 없습니다: {e}"]}
 
     @app.get("/api/datasets/{id}/steps/{step_id}/preview")
     def step_preview(id: str, step_id: str, offset: int = 0, limit: int | None = None, col_offset: int = 0, col_limit: int = 200):
@@ -241,6 +285,8 @@ def create_app(home: Path | None = None) -> FastAPI:
             raise HTTPException(409, str(e))
         except (ValueError, KeyError) as e:
             raise HTTPException(400, str(e.args[0]))
+        except OSError as e:  # 폴더 권한·디스크 부족 등
+            raise HTTPException(400, f"저장하지 못했습니다: {e}")
 
     # ---- batch / jobs
     @app.post("/api/batch/preflight")
@@ -269,7 +315,10 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel(job_id: str):
-        jm.cancel(job_id)
+        try:
+            jm.cancel(job_id)
+        except FileNotFoundError:
+            raise HTTPException(404, "작업이 없습니다")
         return {"ok": True}
 
     # ---- browse / settings / cache
@@ -314,7 +363,7 @@ def create_app(home: Path | None = None) -> FastAPI:
     @app.delete("/api/cache")
     def clear_cache(dataset_id: str | None = None):
         if dataset_id:
-            keys = {s["cache_key"] for s in ws.load_outcomes(dataset_id)["steps"] if s.get("cache_key")}
+            keys = cache_keys(dataset_id)
             targets = [f for f in ws.cache_dir.iterdir() if f.name.split(".")[0] in keys]
         else:
             targets = list(ws.cache_dir.iterdir())

@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .pipeline import Pipeline
 
+ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
 
 @dataclass
 class Settings:
@@ -16,6 +18,7 @@ class Settings:
     preview_rows: int = 50
     max_workers: int | None = None
     memory_limit: str | None = None
+    sample_method: str = "head"  # head | random
 
 
 def write_json(path: Path, obj) -> None:
@@ -37,7 +40,7 @@ class Workspace:
     # settings
     def load_settings(self) -> Settings:
         f = self.root / "settings.json"
-        d = json.loads(f.read_text()) if f.exists() else {}
+        d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
         self.settings = Settings(**{k: v for k, v in d.items() if k in Settings.__dataclass_fields__})
         return self.settings
 
@@ -52,6 +55,8 @@ class Workspace:
                 raise ValueError("max_workers는 1 이상의 정수이거나 비워 두어야 합니다")
             if k == "memory_limit" and v is not None and not (isinstance(v, str) and re.fullmatch(r"\d+(\.\d+)?\s?([KMGT]i?B)", v.strip(), re.I)):
                 raise ValueError("memory_limit는 '2GB', '512MiB' 같은 형식이어야 합니다")
+            if k == "sample_method" and v not in ("head", "random"):
+                raise ValueError("sample_method는 head 또는 random이어야 합니다")
             clean[k] = v.strip() if isinstance(v, str) else v
         for k, v in clean.items():
             setattr(self.settings, k, v)
@@ -61,7 +66,7 @@ class Workspace:
     # datasets
     def _dir(self, id: str) -> Path:
         d = self.root / "datasets" / id
-        if not d.is_dir():
+        if not ID_RE.fullmatch(id) or not d.is_dir():  # '..' 같은 id로 workspace 밖을 가리키지 못하게
             raise KeyError(f"데이터셋이 없습니다: {id}")
         return d
 
@@ -105,9 +110,20 @@ class Workspace:
         return Pipeline.from_json((self._dir(id) / "pipeline.json").read_text(encoding="utf-8"))
 
     def save_outcomes(self, id: str, outcomes: dict) -> None:
-        """마지막 실행 결과: {mode, sample_rows, finished_at, steps:[StepOutcome.to_json()]}"""
+        """마지막 실행 결과: {mode, sample_rows, source, pipeline, finished_at, steps:[StepOutcome.to_json()]}.
+        전체 실행 결과는 따로도 남겨, 이후의 샘플 실행이 내보낼 결과를 덮어쓰지 않게 한다."""
         write_json(self._dir(id) / "outcomes.json", outcomes)
+        if outcomes.get("mode") == "full":
+            write_json(self._dir(id) / "outcomes.full.json", outcomes)
 
-    def load_outcomes(self, id: str) -> dict:
-        f = self._dir(id) / "outcomes.json"
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"mode": None, "steps": []}
+    def load_outcomes(self, id: str, mode: str | None = None) -> dict:
+        """mode=None: 마지막 실행, mode="full": 마지막 전체 실행"""
+        empty = {"mode": None, "steps": []}
+        d = self._dir(id)
+        f = d / ("outcomes.full.json" if mode == "full" else "outcomes.json")
+        if f.exists():
+            return json.loads(f.read_text(encoding="utf-8"))
+        if mode == "full":  # 분리 저장 이전에 만든 데이터셋: 마지막 실행이 전체 실행이면 그것
+            last = self.load_outcomes(id)
+            return last if last.get("mode") == "full" else empty
+        return empty

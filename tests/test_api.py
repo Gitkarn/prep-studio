@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from prep_studio.app import create_app
 
-IDS = {"fix-delimiters", "decode-text", "load-delimited", "load-parquet", "load-json", "load-log",
+IDS = {"fix-delimiters", "decode-text", "load-delimited", "load-parquet", "load-json", "load-log", "load-excel",
        "extract-number", "cast-types", "handle-missing", "drop-duplicates", "outliers", "filter-rows", "columns", "replace-values",
        "normalize", "derive-column", "diff-roll", "group-aggregate", "resample", "sort", "append-files", "join", "pivot-melt"}
 
@@ -37,7 +37,7 @@ def mkds(c, path, steps=()):
 FLOW = [("fix-delimiters", {}), ("extract-number", {"columns": ["value"]}), ("normalize", {"columns": ["value"], "method": "minmax"})]
 
 
-def test_skills_lists_all_23_ids(client):
+def test_skills_lists_all_24_ids(client):
     body = client.get("/api/skills").json()
     assert {s["id"] for s in body["skills"]} == IDS and body["errors"] == {}
     assert all(p["name"] for s in body["skills"] for p in s["params"])

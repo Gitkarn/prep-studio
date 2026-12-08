@@ -4,7 +4,8 @@ from pathlib import Path
 
 DEFAULT_LOAD = {".csv": "load-delimited", ".tsv": "load-delimited", ".txt": "load-delimited",
                 ".parquet": "load-parquet", ".pq": "load-parquet", ".json": "load-json",
-                ".ndjson": "load-json", ".log": "load-log"}
+                ".ndjson": "load-json", ".log": "load-log",
+                ".xlsx": "load-excel"}
 
 
 @dataclass

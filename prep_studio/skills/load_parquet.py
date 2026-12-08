@@ -1,5 +1,5 @@
 from prep_studio.engine.sqlutil import qi, qs
-from prep_studio.skills._util import check_nonempty
+from prep_studio.skills._util import check_nonempty, sample_sql
 from prep_studio.skills.base import Param, Skill, SkillResult
 
 
@@ -11,8 +11,7 @@ class S(Skill):
     def run(self, params, ctx):
         check_nonempty(ctx.in_path)
         cols = ", ".join(qi(c) for c in params.get("columns") or []) or "*"
-        lim = f" LIMIT {int(ctx.sample_rows)}" if ctx.sample_rows else ""
-        ctx.con.execute(f"COPY (SELECT {cols} FROM read_parquet({qs(str(ctx.in_path))}){lim}) "
+        ctx.con.execute(f"COPY ({sample_sql(f'SELECT {cols} FROM read_parquet({qs(str(ctx.in_path))})', ctx)}) "
                         f"TO {qs(str(ctx.out_path))} (FORMAT parquet)")
         return SkillResult()
 

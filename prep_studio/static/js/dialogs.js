@@ -32,7 +32,7 @@ function openAddFile() {
     const row = el("div", "row"), path = el("input"); path.type = "text"; path.placeholder = "/절대/경로/data.csv"; path.id = "add-path";
     path.onkeydown = (e) => { if (e.key === "Enter" && path.value.trim()) add(path.value.trim()); };
     row.append(path, btn("연결", () => path.value.trim() && add(path.value.trim()), "primary"));
-    const hint = el("p", "hint", "파일은 복사하지 않고 그 자리에서 읽습니다 (원본은 수정되지 않습니다). 지원: csv · tsv · parquet · json · log");
+    const hint = el("p", "hint", "파일은 복사하지 않고 그 자리에서 읽습니다 (원본은 수정되지 않습니다). 지원: csv · tsv · parquet · json · log · xlsx");
     const br = el("div", "browser"), cur = el("div", "cur");
     const go = async (p) => {
       try {
@@ -76,7 +76,10 @@ export function openDatasetEdit(id) {
     r2.append(el("label", "", "원본 경로"), np, btn("다시 연결", async () => { try { await post(`/datasets/${id}/relink`, { path: np.value }); close(); await X.loadDataset(id); await X.reloadDatasets(id); } catch (e) { X.toast(e.message); } }));
     if (!ds.linked) d.append(el("p", "err-text", "원본 파일을 찾을 수 없습니다. 새 경로로 다시 연결하세요."));
     const a = el("div", "actions");
-    a.append(btn("삭제", async () => { if (await confirmBox(`'${ds.name}'을(를) 목록에서 삭제할까요? 원본 파일은 그대로 남습니다.`, "삭제")) { await del(`/datasets/${id}`); close(); await X.reloadDatasets(); } }), btn("닫기", close));
+    a.append(btn("삭제", async () => {
+      if (!(await confirmBox(`'${ds.name}'을(를) 목록에서 삭제할까요? 원본 파일은 그대로 남고, 이 파일의 단계 캐시는 함께 지웁니다.`, "삭제"))) return;
+      try { await del(`/datasets/${id}`); close(); await X.reloadDatasets(); } catch (e) { X.toast(e.message); }
+    }), btn("닫기", close));
     d.append(r1, r2, a);
   });
 }
@@ -141,12 +144,10 @@ async function renderJobs() {
       const fin = (k.done || 0) + (k.error || 0) + (k.cancelled || 0);
       if (n) { const p = el("progress"); p.max = n; p.value = fin; c.append(p); }
       c.append(el("div", "batch-counts", n ? `${k.done || 0} done · ${k.error || 0} error${k.cancelled ? ` · ${k.cancelled} cancelled` : ""} / ${n}` : `${(j.datasets || []).length}개 복사됨 (실행 안 함)`));
-      for (const kid of j.children || []) {
-        try {
-          const kj = await get(`/jobs/${kid}`), nm = X.S.datasets.find((d) => d.id === kj.dataset_id)?.name || kj.dataset_id;
-          const r = el("div", kj.status === "error" ? "err-text" : "", `${nm}: ${STAT[kj.status] || kj.status}${kj.error ? ` — ${kj.error}` : ""}${kj.outputs?.length ? ` → ${kj.outputs[0]}` : ""}`);
-          r.className += " kid"; c.append(r);
-        } catch { /* 삭제된 작업 */ }
+      for (const kj of j.kids || []) {  // 서버가 자식 상태를 함께 준다 (자식마다 따로 묻지 않음)
+        const nm = X.S.datasets.find((d) => d.id === kj.dataset_id)?.name || kj.dataset_id;
+        const r = el("div", kj.status === "error" ? "err-text" : "", `${nm}: ${STAT[kj.status] || kj.status}${kj.error ? ` — ${kj.error}` : ""}${kj.outputs?.length ? ` → ${kj.outputs.join(", ")}` : ""}`);
+        r.className += " kid"; c.append(r);
       }
       for (const s of j.skipped || []) c.append(el("div", "err-text kid", `${s.path}: ${s.error}`));
     } else {
@@ -162,24 +163,23 @@ async function renderJobs() {
 // ---- 내보내기
 // 현재 탭의 모든 카드를 한 줄씩 보여 주고, 체크한 카드마다 형식·폴더·이름을 정해 저장한다.
 // 카드의 '저장' 버튼은 그 카드만 체크된 채로 이 창을 연다.
-const exportReason = (it, o) => !o ? "실행 결과 없음" : o.status === "error" ? "오류로 결과 없음" : o.status === "blocked" ? "건너뜀" : !o.out_path?.endsWith(".parquet") ? "텍스트 결과(표 아님)" : "";
-
 export function openExport(preselect) {
   const S = X.S; if (!S.dataset) return X.toast("먼저 데이터셋을 선택하세요");
-  const byId = new Map((S.outcomes.steps || []).map((o) => [o.step_id, o]));
-  const rows = X.view().map((it, i) => ({ it, i, o: byId.get(it.id) })).filter(({ it }) => !it.raw)
-    .map((r) => ({ ...r, reason: exportReason(r.it, r.o) }));
+  // 내보내기는 마지막 '전체 실행' 결과를 쓴다 (샘플 실행이 그 뒤에 있었어도). 그 뒤 바뀐 단계는 다시 전체 실행해야 한다
+  const rows = X.view().map((it, i) => ({ it, i, o: it.fullOutcome, reason: it.exportWhy })).filter(({ it }) => !it.raw);
   const ok = rows.filter((r) => !r.reason);
   const want = new Set(Array.isArray(preselect) && preselect.length ? preselect : ok.length ? [ok.at(-1).it.id] : []);
   const stem = S.dataset.source_path.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+  const rerun = async (close) => { close(); await X.runNow("full"); if (X.S.full.mode === "full") openExport([...want]); };
   const m = modal("내보내기", (d, close) => {
-    if (S.outcomes.mode !== "full") {
-      d.append(el("p", "", "내보내기는 전체 행 실행 결과만 저장합니다. 지금 결과는 샘플입니다."));
+    if (S.full.mode !== "full") {
+      d.append(el("p", "", "내보내기는 전체 행 실행 결과만 저장합니다. 아직 전체 실행을 하지 않았습니다."));
       const a = el("div", "actions");
-      a.append(btn("닫기", close), btn("전체 실행 후 다시 열기", async () => { close(); await X.runNow("full"); if (X.S.outcomes.mode === "full") openExport([...want]); }, "primary"));
+      a.append(btn("닫기", close), btn("전체 실행 후 다시 열기", () => rerun(close), "primary"));
       return d.append(a);
     }
-    if (S.dirty) d.append(el("p", "hint", "편집 후 아직 실행하지 않은 변경이 있습니다. 저장되는 것은 마지막 전체 실행 결과입니다."));
+    const outdated = rows.filter((r) => r.it.needsFull).length;
+    if (outdated) d.append(el("p", "hint", `전체 실행 뒤 설정이나 원본이 바뀐 단계 ${outdated}개는 다시 전체 실행해야 내보낼 수 있습니다.`));
     const grid = el("div", "export-grid"); grid.id = "export-grid";
     const all = el("input"); all.type = "checkbox"; all.id = "export-all"; all.title = "모두 선택/해제";
     grid.append(all, el("div", "head", "단계 (체크하면 오른쪽 칸을 설정할 수 있습니다)"), el("div", "head", "형식"), el("div", "head", "폴더"), el("div", "head", "이름"));
@@ -231,7 +231,9 @@ export function openExport(preselect) {
       count();
     };
     d.append(bulk, grid);
-    const a = el("div", "actions"); a.append(btn("닫기", close), go); d.append(a);
+    const a = el("div", "actions"); a.append(btn("닫기", close));
+    if (outdated) a.append(btn("전체 실행 후 다시 열기", () => rerun(close)));
+    a.append(go); d.append(a);
     count();
   });
   m.dialog.classList.add("wide");
@@ -250,21 +252,38 @@ async function importPipeline(file) {
     const pl = JSON.parse(await file.text());
     if (!Array.isArray(pl.steps)) throw new Error("파이프라인 JSON이 아닙니다 (steps 배열 없음)");
     await put(`/datasets/${S.active}/pipeline`, { version: pl.version || 1, steps: pl.steps });
+    X.remember();  // Ctrl+Z 한 번으로 가져오기 전 파이프라인으로
     await X.loadDataset(S.active, { forceRun: true });
     X.toast(`${pl.steps.length}개 단계를 불러왔습니다`);
   } catch (e) { X.toast(`가져오기 실패: ${e.message}`); }
 }
 
 // ---- 설정·캐시
-function openSettings() {
-  modal("설정·캐시", async (d, close) => {
-    const st = await get("/settings"), ca = await get("/cache");
-    const n = el("input"); n.type = "number"; n.min = 1; n.value = st.sample_rows; n.id = "set-sample";
+async function openSettings() {
+  let st, ca;
+  try { [st, ca] = await Promise.all([get("/settings"), get("/cache")]); } catch (e) { return X.toast(e.message); }
+  modal("설정·캐시", (d, close) => {
+    const num = (id, v, ph = "") => { const i = el("input"); i.type = "number"; i.min = 1; i.id = id; i.value = v ?? ""; i.placeholder = ph; return i; };
+    const n = num("set-sample", st.sample_rows), pv = num("set-preview", st.preview_rows), mw = num("set-workers", st.max_workers, "자동");
+    const sm = el("select"); sm.id = "set-sample-method";
+    [["head", "앞부분"], ["random", "무작위 (원래 순서 유지, 파일 전체를 읽어 조금 느림)"]].forEach(([v, t]) => { const o = el("option", "", t); o.value = v; sm.append(o); });
+    sm.value = st.sample_method || "head";
+    const ml = el("input"); ml.type = "text"; ml.id = "set-memory"; ml.value = st.memory_limit || ""; ml.placeholder = "자동 (예: 4GB)";
+    const grid = el("div", "settings-grid");
+    [["샘플 행 수", n], ["샘플 방식", sm], ["미리보기 행 수", pv], ["일괄 실행 동시 작업 수", mw], ["작업당 메모리 한도", ml]].forEach(([t, w]) => grid.append(el("label", "", t), w));
+    const save = btn("저장", async () => {
+      const body = { sample_rows: Number(n.value), sample_method: sm.value, preview_rows: Number(pv.value),
+        max_workers: mw.value ? Number(mw.value) : null, memory_limit: ml.value.trim() || null };
+      try { await put("/settings", body); } catch (e) { return X.toast(e.message); }
+      X.toast("저장했습니다");
+      if (X.S.mode === "sample" && X.S.active) X.runNow("sample");  // 바뀐 샘플 설정을 바로 반영
+    }, "primary");
     const info = el("p", "", `캐시: ${fmtBytes(ca.size_bytes)} (${ca.files}개 파일)`); info.id = "cache-info";
-    const row = el("div", "row"); row.append(el("label", "", "샘플 행 수"), n, btn("저장", async () => { await put("/settings", { sample_rows: Number(n.value) }); X.S.outcomes.sample_rows = Number(n.value); X.toast("저장했습니다. 다음 샘플 실행부터 적용됩니다"); }));
+    const row = el("div", "row"); row.append(save);
     const a = el("div", "actions");
-    a.append(btn("이 데이터셋 캐시 삭제", async () => { const r = await del(`/cache?dataset_id=${X.S.active}`); info.textContent = `캐시: ${fmtBytes(r.size_bytes)} (${r.files}개 파일) — ${r.deleted}개 삭제`; }), btn("캐시 모두 삭제", async () => { if (await confirmBox("모든 단계 캐시를 삭제할까요? 다음 실행에서 다시 계산합니다.", "삭제")) { const r = await del("/cache"); info.textContent = `캐시: ${fmtBytes(r.size_bytes)} (${r.files}개 파일)`; } }), btn("닫기", close));
-    d.append(row, info, a);
+    const clear = async (path) => { try { const r = await del(path); info.textContent = `캐시: ${fmtBytes(r.size_bytes)} (${r.files}개 파일) — ${r.deleted}개 삭제`; } catch (e) { X.toast(e.message); } };
+    a.append(btn("이 데이터셋 캐시 삭제", () => X.S.active && clear(`/cache?dataset_id=${X.S.active}`)), btn("캐시 모두 삭제", async () => { if (await confirmBox("모든 단계 캐시를 삭제할까요? 다음 실행에서 다시 계산합니다.", "삭제")) clear("/cache"); }), btn("닫기", close));
+    d.append(grid, row, info, a);
   });
 }
 

@@ -1,7 +1,7 @@
 import duckdb
 
 from prep_studio.engine.sqlutil import qs
-from prep_studio.skills._util import DELIMS, check_nonempty
+from prep_studio.skills._util import DELIMS, check_nonempty, sample_sql
 from prep_studio.skills.base import Param, Skill, SkillResult
 
 
@@ -32,13 +32,12 @@ class S(Skill):
     def run(self, params, ctx):
         check_nonempty(ctx.in_path)
         res = SkillResult()
-        lim = f" LIMIT {int(ctx.sample_rows)}" if ctx.sample_rows else ""
 
         def go(all_varchar: bool):
             opts = f"header={bool(params.get('header', True))}, all_varchar={all_varchar}"
             if params.get("delimiter", "auto") != "auto":
                 opts += f", delim={qs(params['delimiter'])}"
-            ctx.con.execute(f"COPY (SELECT * FROM read_csv({qs(str(ctx.in_path))}, {opts}){lim}) "
+            ctx.con.execute(f"COPY ({sample_sql(f'SELECT * FROM read_csv({qs(str(ctx.in_path))}, {opts})', ctx)}) "
                             f"TO {qs(str(ctx.out_path))} (FORMAT parquet)")
 
         self._warn_skipped_lines(ctx, params, res)

@@ -126,3 +126,7 @@ dialog.wide { width:min(1080px, 96vw); }
 #btn-clear-all { color:var(--err); } #btn-clear-all:hover { border-color:var(--err); }
 .checklist-tools { display:flex; gap:12px; margin:2px 0; font-size:12px; } .checklist-tools button.link { padding:0; }
 .edge-label { paint-order:stroke; stroke:var(--panel); stroke-width:3px; stroke-linejoin:round; }  /* 선과 겹쳐도 읽히도록 글자 둘레를 배경색으로 */
+.checklist label.missing, select.missing { color:var(--del); }
+#toast button { margin-left:6px; }
+.settings-grid { display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center; margin-bottom:8px; }
+[hidden] { display:none !important; }

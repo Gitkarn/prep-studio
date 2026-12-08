@@ -4,7 +4,6 @@ import { appendRows, filterColumns, renderTable } from "./table.js";
 import { columnDiff, fmtCount, formSig, planCollapse } from "./logic.js";
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-const exportReason = (it) => { const o = it.outcome; return !o ? "아직 실행하지 않았습니다" : o.status === "error" ? "오류로 결과가 없습니다" : o.status === "blocked" ? "건너뛴 단계입니다" : !o.out_path?.endsWith(".parquet") ? "표가 아닌 텍스트 결과입니다" : ""; };
 const NUMS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
 const STATUS_TEXT = { ok: "완료", error: "오류", running: "실행 중", stale: "대기", blocked: "건너뜀", disabled: "비활성" };
 const num = (i) => NUMS[i] || `${i + 1}.`;
@@ -65,8 +64,11 @@ function summaryText(it) {
   const o = it.outcome;
   if (it.status === "running") return "실행 중…";
   if (!o) return "아직 실행하지 않았습니다";
-  const parts = [];
-  if (o.rows !== null && o.rows !== undefined) parts.push(`${fmtCount(o.rows)}행 × ${o.columns.length}열`);
+  const parts = it.status === "stale" ? ["이전 실행 결과 (설정이 바뀌어 다시 실행 필요)"] : [];
+  if (o.rows !== null && o.rows !== undefined) {
+    const d = it.prevRows === null || it.prevRows === undefined ? 0 : o.rows - it.prevRows;  // 입력 대비 행 증감 (필터·조인·중복 제거를 한눈에)
+    parts.push(`${fmtCount(o.rows)}행${d ? ` (${d > 0 ? "+" : "−"}${fmtCount(Math.abs(d))})` : ""} × ${o.columns.length}열`);
+  }
   if (o.seconds) parts.push(`${o.seconds.toFixed(2)}초`);
   if (o.cached) parts.push("캐시");
   return parts.join(" · ");
@@ -85,8 +87,9 @@ function refreshOne(ctx, a, it, idx) {
   const cb = a.querySelector(".enabled"); if (cb) cb.checked = it.step.enabled;
   const sv = a.querySelector(".save");
   if (sv) {  // 이 카드의 결과 표를 바로 저장: 표 결과가 있을 때만
-    const why = exportReason(it);
-    sv.disabled = !!why; sv.title = why ? `저장할 수 없음: ${why}` : "이 단계의 결과 표를 파일로 저장 (형식·폴더·이름을 정합니다)";
+    // 전체 실행이 필요할 뿐이면 눌러서 창에서 바로 전체 실행할 수 있게 둔다
+    const why = it.exportWhy;
+    sv.disabled = !!why && !it.needsFull; sv.title = why ? `${it.needsFull ? "먼저 전체 실행이 필요합니다" : "저장할 수 없음"}: ${why}` : "이 단계의 마지막 전체 실행 결과 표를 파일로 저장 (형식·폴더·이름을 정합니다)";
   }
   const slot = a.querySelector(".form-slot");
   if (!it.raw && it.skill) {
@@ -150,7 +153,7 @@ export function renderCards(ctx) {
   const host = document.getElementById("cards"), items = ctx.view();
   const old = new Map([...host.querySelectorAll(".card")].map((c) => [c.dataset.stepId, c]));
   host.replaceChildren();
-  if (!items.length) { host.append(el("div", "empty", "왼쪽에서 파일을 추가하세요")); return; }
+  if (!items.length) { host.append(el("div", "empty", "위쪽 '＋ 파일 추가'로 데이터 파일을 여세요")); return; }
   curDs = ctx.S.active;
   const plan = store[curDs] = planCollapse(store[curDs], items.map((it) => it.id), items.filter((it) => !it.raw && !it.implicit).length);
   save();

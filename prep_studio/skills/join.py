@@ -1,13 +1,14 @@
 import duckdb
 
-from prep_studio.engine.sqlutil import IN, qi
+from prep_studio.engine.sqlutil import IN, qi, qs
 from prep_studio.engine.timeutil import parse_duration
 from prep_studio.skills._util import RN, check_files, file_sigs, is_time_type, reader, with_rn
-from prep_studio.skills.base import Param, Skill
+from prep_studio.skills.base import Param, Skill, SkillResult
 
 
 def _right_cols(path: str):
-    return [(r[0], r[1]) for r in duckdb.connect().execute(f"DESCRIBE SELECT * FROM {reader(path)}").fetchall()]
+    with duckdb.connect() as con:
+        return [(r[0], r[1]) for r in con.execute(f"DESCRIBE SELECT * FROM {reader(path)}").fetchall()]
 
 
 class S(Skill):
@@ -60,6 +61,25 @@ class S(Skill):
         extra = "".join(", " + s for s in sel)
         return (f"SELECT l.* EXCLUDE ({RN}){extra} FROM {with_rn(IN)} l {kw} {reader(p['right_path'])} r "
                 f"ON {' AND '.join(conds)} ORDER BY l.{RN}")
+
+    def report(self, p, con, in_path, out_path):
+        """행이 늘었는지(오른쪽 키 중복)와 짝이 없는 왼쪽 행 수를 알린다. 조인은 조용히 행을 불리거나 버리기 쉽다."""
+        src = f"read_parquet({qs(str(in_path))})"
+        n_in = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0]
+        n_out = con.execute(f"SELECT count(*) FROM read_parquet({qs(str(out_path))})").fetchone()[0]
+        res = SkillResult(stats={"rows_in": n_in, "rows_out": n_out})
+        how = p.get("how", "inner")
+        if how != "asof":
+            on = " AND ".join(f"l.{qi(a)} = r.{qi(b)}" for a, b in zip(p["left_on"], p["right_on"]))
+            unmatched = con.execute(f"SELECT count(*) FROM {src} l WHERE NOT EXISTS "
+                                    f"(SELECT 1 FROM {reader(p['right_path'])} r WHERE {on})").fetchone()[0]
+            res.stats["unmatched"] = unmatched
+            if unmatched:
+                res.warnings.append(f"오른쪽 파일에 짝이 없는 왼쪽 행이 {unmatched:,}개 있습니다 "
+                                    f"({'결과에서 빠졌습니다' if how == 'inner' else '오른쪽 컬럼이 NULL입니다'})")
+        if n_out > n_in:
+            res.warnings.append(f"조인 후 행이 {n_in:,} → {n_out:,}개로 늘었습니다 (오른쪽 키가 중복되어 한 행이 여러 행과 맞았습니다)")
+        return res
 
 
 SKILL = S()

@@ -4,6 +4,7 @@ import glob
 import json
 import multiprocessing
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -15,9 +16,11 @@ from .export import export_step
 from .pipeline import Pipeline
 from .resources import DuckConfig, compute_resources
 from .runner import run_pipeline
-from .workspace import Workspace, write_json
+from .workspace import ID_RE, Workspace, write_json
 
 TERMINAL = {"done", "error", "cancelled"}
+PREFLIGHT = "__preflight__"  # 사전 검사용 임시 데이터셋 이름 (목록에 보이지 않고, 남아 있으면 시작할 때 지운다)
+KEEP_SAMPLE_JOBS = 20  # 편집 중 자동 샘플 실행 기록은 최근 것만 남긴다
 
 
 def _read(f: Path) -> dict:
@@ -38,19 +41,21 @@ def _worker(root: str, skill_dirs: list, job_id: str, dataset_id: str, mode: str
 
     try:
         outcomes = run_pipeline(ws, reg, dataset_id, mode, DuckConfig(**cfg), on_step=on_step)
-        bad = next((o for o in outcomes if o.status == "error"), None)
-        if bad:
-            job.update(status="error", error=f"{bad.step_id}: {bad.error}")
-        else:
-            if export:
-                # 분기가 있으면 갈래마다 끝 단계(리프)를 내보낸다. 선형이면 마지막 표 단계 하나 (기존과 동일)
-                tables = [o for o in outcomes if o.out_path and o.out_path.suffix == ".parquet"]
-                used = {o.parent for o in tables}
-                leaves = [o for o in tables if o.step_id not in used]
-                stem = Path(ws.get_dataset(dataset_id)["source_path"]).stem
-                for o in leaves:
+        bad = [o for o in outcomes if o.status == "error"]
+        if export:
+            # 갈래마다 끝 단계(리프)를 내보낸다. 선형이면 마지막 단계 하나. 실패한 갈래가 있어도 성공한 갈래는 저장한다
+            parents = {o.parent for o in outcomes}
+            leaves = [o for o in outcomes if o.step_id not in parents]
+            stem = Path(ws.get_dataset(dataset_id)["source_path"]).stem
+            for o in leaves:
+                if o.status in ("ok", "disabled") and o.out_path and o.out_path.suffix == ".parquet":
                     name = f"{stem}.{o.step_id}" if len(leaves) > 1 else None
                     job["outputs"].append(export_step(ws, dataset_id, o.step_id, "parquet", None, name, unique=True)["data_path"])
+        if bad:
+            more = f" (그 외 {len(bad) - 1}개 단계 실패)" if len(bad) > 1 else ""
+            saved = f" — 성공한 분기 {len(job['outputs'])}개는 저장했습니다" if job["outputs"] else ""
+            job.update(status="error", error=f"{bad[0].step_id}: {bad[0].error}{more}{saved}")
+        else:
             job["status"] = "done"
     except Exception as e:
         job.update(status="error", error=f"{type(e).__name__}: {e}")
@@ -71,10 +76,23 @@ class JobManager:
         self._lock, self._stop = threading.RLock(), threading.Event()
         self._mp = multiprocessing.get_context("spawn")
         for f in ws.jobs_dir.glob("*.json"):  # 서버가 죽으면서 남은 작업은 중단 처리
-            j = _read(f)
+            try:
+                j = _read(f)
+            except (OSError, ValueError):
+                continue
             if j["status"] not in TERMINAL:
                 j.update(status="error", error="서버가 재시작되어 작업이 중단되었습니다")
                 write_json(f, j)
+        # 이전 실행이 남긴 찌꺼기: 사전 검사 임시 데이터셋, 중단된 쓰기의 .tmp, 작업별 DuckDB 임시 폴더
+        for d in ws.list_datasets():
+            if d["name"] == PREFLIGHT:
+                ws.delete_dataset(d["id"])
+        for f in ws.cache_dir.glob("*.tmp"):
+            f.unlink(missing_ok=True)
+        for d in ws.tmp_dir.iterdir():
+            if d.is_dir():
+                shutil.rmtree(d, ignore_errors=True)
+        self._prune()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
@@ -84,6 +102,8 @@ class JobManager:
 
     # ---- job 파일
     def _file(self, id: str) -> Path:
+        if not ID_RE.fullmatch(id):
+            raise FileNotFoundError(id)
         return self.ws.jobs_dir / f"{id}.json"
 
     def _new(self, kind: str, **fields) -> dict:
@@ -98,6 +118,7 @@ class JobManager:
             kids = [_read(self._file(c)) for c in j["children"]]
             counts = {s: sum(k["status"] == s for k in kids) for s in ("queued", "running", "done", "error", "cancelled")}
             j["counts"] = counts
+            j["kids"] = [{k: kd.get(k) for k in ("id", "dataset_id", "status", "error", "outputs")} for kd in kids]  # 화면이 자식마다 따로 묻지 않게
             if j.get("status") != "cancelled":
                 if counts["queued"] or counts["running"]:
                     j["status"] = "running"
@@ -113,8 +134,25 @@ class JobManager:
         cfg = dataclasses.replace(cfg, temp_dir=str(self.ws.tmp_dir / j["id"]))
         lane = "interactive" if mode == "sample" and parent is None else "batch"
         with self._lock:
+            if lane == "interactive":  # 편집용 슬롯은 하나: 지금 보는 화면의 새 요청이 이전 샘플 실행(다른 탭 포함)을 대신한다
+                stale = [it[0] for it in self._q[lane]] + [k for k, (ln, _) in self._running.items() if ln == lane]
+                for old in stale:
+                    self.cancel(old)
+                self._prune()
             self._q[lane].append((j["id"], dataset_id, mode, dataclasses.asdict(cfg), export))
         return j["id"]
+
+    def _prune(self) -> None:
+        olds = []
+        for f in self.ws.jobs_dir.glob("*.json"):
+            try:
+                j = _read(f)
+            except (OSError, ValueError):
+                continue
+            if j["kind"] == "run" and j.get("mode") == "sample" and not j.get("parent") and j["status"] in TERMINAL:
+                olds.append((j["created_at"], f))
+        for _, f in sorted(olds)[:-KEEP_SAMPLE_JOBS]:
+            f.unlink(missing_ok=True)
 
     def preflight(self, source_dataset_id: str, targets: list[str]) -> list[dict]:
         from .resources import connect
@@ -122,7 +160,7 @@ class JobManager:
         _, cfg = compute_resources(self.cores, self.ram, 1, self.ws.settings.memory_limit)
         cfg = dataclasses.replace(cfg, temp_dir=str(self.ws.tmp_dir / "preflight"), threads=2)
         for path in self._expand(targets):
-            tmp = self.ws.create_dataset(Path(path), name="__preflight__")
+            tmp = self.ws.create_dataset(Path(path), name=PREFLIGHT)
             try:
                 self.ws.save_pipeline(tmp["id"], pl)
                 out = run_pipeline(self.ws, self.reg, tmp["id"], "sample", cfg, sample_rows=1000)
@@ -176,7 +214,10 @@ class JobManager:
                     if item[0] == job_id:
                         q.remove(item)
             if job_id in self._running:
-                self._running.pop(job_id)[1].terminate()
+                p = self._running.pop(job_id)[1]
+                p.terminate()
+                p.join(5)
+                shutil.rmtree(self.ws.tmp_dir / job_id, ignore_errors=True)
         j.update(status="cancelled", finished_at=time.time())
         write_json(self._file(job_id), j)
 
@@ -195,6 +236,7 @@ class JobManager:
                     if not p.is_alive():
                         p.join()
                         del self._running[jid]
+                        shutil.rmtree(self.ws.tmp_dir / jid, ignore_errors=True)
                         j = _read(self._file(jid))
                         if j["status"] not in TERMINAL:
                             j.update(status="error", error=f"작업 프로세스가 비정상 종료되었습니다 (exit {p.exitcode})", finished_at=time.time())

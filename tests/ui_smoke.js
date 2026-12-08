@@ -27,7 +27,7 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.goto(`http://127.0.0.1:${PORT}/`);
     await page.waitForSelector('.card[data-step-id="load-auto"].status-ok');
     assert(await page.locator("#cards .card").count() === 2, "raw + 자동 load 카드");
-    assert(await page.locator("#skill-list .skill-item").count() === 23, "스킬 패널 23개");
+    assert(await page.locator("#skill-list .skill-item").count() === 24, "스킬 패널 24개");
     await page.fill("#skill-search", "pivot-melt");
     assert(await page.locator("#skill-list .skill-item:visible").count() === 1, "검색이 1개로 좁힘");
     await page.fill("#skill-search", "");
@@ -217,6 +217,34 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.click("#btn-clear-all"); await page.locator("dialog button.primary", { hasText: "모두 삭제" }).click();
     assert((await saved()) === "" && await page.locator("#cards .card").count() === 2, "모든 카드 삭제: 단계가 비고 raw·자동 로드만 남음");
     assert(errors.length === 0, "분기 시나리오 중 페이지 오류 없음 " + errors.join("|"));
+
+    // ---- 낡은 결과 표시 · 샘플 뒤 내보내기 · 되돌리기 · id 재사용 · 없는 컬럼 표시 (2026-12 리뷰)
+    const rv = await api("POST", "/datasets", { path: csv });
+    await api("PUT", `/datasets/${rv.id}/pipeline`, { steps: [{ id: "s0", skill: "sort", params: { by: [{ column: "time" }] } }, { id: "s1", skill: "columns", params: { select: ["time", "zz"] } }] });
+    await page.reload(); await page.locator(`.tab[data-dataset-id="${rv.id}"]`).click();
+    await page.waitForSelector('.card[data-step-id="s1"].status-error');  // 없는 컬럼 zz를 골라 둔 상태
+    assert(await page.locator('.card[data-step-id="s1"] .checklist label.missing').count() === 1, "앞 단계에 없는 선택 컬럼은 '입력에 없음'으로 보임");
+    await page.click("#btn-mode"); await page.click("#btn-run"); await page.waitForSelector("#mode-badge:has-text('전체')");
+    await page.click("#btn-mode"); await page.waitForSelector("#mode-badge:has-text('샘플')");
+    await page.click("#btn-export");
+    assert(await page.locator("#export-grid").count() === 1, "샘플 실행 뒤에도 마지막 전체 실행 결과로 내보낼 수 있음");
+    await page.keyboard.press("Escape");
+    await page.click("#btn-mode");  // 전체 모드: 편집해도 자동 실행하지 않는다
+    const c0 = page.locator('.card[data-step-id="s0"]');
+    if (await c0.evaluate((c) => c.classList.contains("collapsed"))) await c0.locator(".collapse").click();
+    await c0.locator('.list-row input[type="checkbox"]').first().check(); await sleep(900);
+    assert(await page.locator('.card[data-step-id="s0"] .status-text').textContent() === "대기" && await page.locator('.card[data-step-id="s1"] .status-text').textContent() === "대기", "바뀐 단계와 뒤 단계는 '대기'");
+    await page.click("#btn-export");
+    assert(await page.locator("#export-cb-s0").isDisabled() && (await page.locator("dialog").textContent()).includes("다시 전체 실행"), "전체 실행 뒤 바뀐 단계는 내보내기 불가 + 안내");
+    await page.keyboard.press("Escape");
+    await page.locator('.card[data-step-id="s1"] .remove').click();
+    assert(await page.locator("#toast button").textContent() === "되돌리기", "삭제 알림에 되돌리기 버튼");
+    await page.locator("#graph").click({ position: { x: 2, y: 2 } }); await page.keyboard.press("Control+z");
+    assert(await page.locator('.card[data-step-id="s1"]').count() === 1, "Ctrl+Z로 삭제 되돌림");
+    await page.locator('.card[data-step-id="s1"] .remove').click();
+    await page.locator('.skill-item[data-skill-id="drop-duplicates"]').click();
+    assert(await page.locator('.card[data-step-id="s2"]').count() === 1, "새 단계는 지운 단계의 id(옛 결과)를 재사용하지 않음");
+    await page.click("#btn-mode");
     assert(errors.length === 0, "페이지 오류 없음 " + errors.join("|"));
   } finally { await browser?.close(); srv.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 })().catch((e) => { console.error(e.message); srv.kill(); process.exit(1); });

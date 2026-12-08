@@ -26,7 +26,7 @@ def test_export_refuses_overwrite_and_never_writes_source_dir(ws, reg, cfg, mk, 
     ds, src, out = full_run(ws, reg, cfg, mk, write_csv)
     before = sorted(p.name for p in src.parent.iterdir())
     r = export_step(ws, ds, out[-1].step_id, "parquet", None, None)
-    assert r["data_path"].endswith("d.prep.parquet") and r["meta_path"].endswith("d.prep.json")
+    assert r["data_path"].endswith("d.prep.parquet") and r["meta_path"].endswith("d.prep.parquet.json")
     assert ws.outputs_dir in __import__("pathlib").Path(r["data_path"]).parents
     with pytest.raises(FileExistsError):
         export_step(ws, ds, out[-1].step_id, "parquet", None, None)

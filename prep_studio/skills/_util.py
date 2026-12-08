@@ -68,6 +68,17 @@ def file_sigs(patterns: list[str]) -> list:
     return out
 
 
+def sample_sql(sql: str, ctx) -> str:
+    """로드 스킬의 샘플링: 앞 N행 또는 재현 가능한 무작위 N행(원래 행 순서 유지)."""
+    if not ctx.sample_rows:
+        return sql
+    n = int(ctx.sample_rows)
+    if getattr(ctx, "sample_method", "head") == "random":
+        return (f"SELECT * EXCLUDE (__srn) FROM (SELECT * FROM (SELECT *, row_number() OVER () AS __srn FROM ({sql})) "
+                f"USING SAMPLE reservoir({n} ROWS) REPEATABLE (42)) ORDER BY __srn")
+    return f"SELECT * FROM ({sql}) LIMIT {n}"
+
+
 def check_files(path: str) -> str | None:
     import glob
     return None if glob.glob(path) else f"파일이 없습니다: {path}"

@@ -1,5 +1,5 @@
 import { get, post, put } from "./api.js";
-import { addAfter, branchCopy, childrenOf, compact, defaultParams, dfsOrder, expand, fmtCount, insertIndex, layoutTree, moveChain, moveSubtree, newStepId, orderErrors, removeFrom, resolveParents, withImplicitLoad } from "./logic.js";
+import { addAfter, branchCopy, childrenOf, compact, defaultParams, dfsOrder, expand, fmtCount, insertIndex, layoutTree, moveChain, moveSubtree, newStepId, orderErrors, removeFrom, staleIds } from "./logic.js";
 import { renderCards, refreshCards, setAllCollapsed } from "./cards.js";
 import { renderGraph, setActiveNode } from "./graph.js";
 import { renderPanel } from "./panel.js";
@@ -7,15 +7,16 @@ import { confirmBox, initDialogs, openDatasetEdit, openExport } from "./dialogs.
 
 export const S = {
   skills: [], skillById: {}, datasets: [], active: null, dataset: null, linked: true,
-  pipeline: { version: 1, steps: [] }, outcomes: { mode: null, steps: [] },
-  mode: "sample", selected: null, attach: null, job: null, dirty: false, running: false, rerun: null, editSeq: 0,
+  pipeline: { version: 1, steps: [] }, outcomes: { mode: null, steps: [] }, full: { mode: null, steps: [] }, sourceSig: null,
+  mode: "sample", selected: null, attach: null, job: null, editSeq: 0,
 };
 const kindOf = (id) => S.skillById[id]?.kind ?? "table";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const basename = (p) => p.split(/[\\/]/).pop();
 
-export function toast(msg, ms = 5000) {
+export function toast(msg, ms = 5000, action = null) {  // action: { label, fn } — 토스트 안의 버튼 (예: 되돌리기)
   const t = document.getElementById("toast"); t.textContent = msg; t.hidden = false;
+  if (action) { const b = document.createElement("button"); b.type = "button"; b.textContent = action.label; b.onclick = () => { t.hidden = true; action.fn(); }; t.append(" ", b); }
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
 }
 
@@ -27,17 +28,25 @@ export function view() {
   const running = S.job && ["queued", "running"].includes(S.job.status);
   const out = [{ id: "__raw__", raw: true, parent: null, sub: basename(S.dataset.source_path), status: S.linked ? "ok" : "error", outcome: null, schemaIn: [], prevCols: [] }];
   let pending = true;
-  const full = withImplicitLoad(S.pipeline.steps, kindOf, S.dataset.source_path), parents = resolveParents(full);
-  const cols = new Map([["__raw__", []]]);  // 단계 id -> 그 단계가 내놓는 컬럼 (분기마다 자기 부모의 컬럼을 입력으로 본다)
-  full.forEach((st, i) => {
-    const o = byId.get(st.id) || null, pid = parents[i] ?? "__raw__", inCols = cols.get(pid) || [];
+  const path = S.dataset.source_path, full = expand(S.pipeline.steps, kindOf, path);
+  const stale = staleIds(full, S.outcomes, kindOf, path, S.sourceSig), fullStale = staleIds(full, S.full, kindOf, path, S.sourceSig);
+  const fullBy = new Map((S.full.steps || []).map((o) => [o.step_id, o]));
+  const cols = new Map([["__raw__", []]]), rows = new Map();  // 단계 id -> 그 단계가 내놓는 컬럼·행 수 (분기마다 자기 부모의 것을 입력으로 본다)
+  full.forEach((st) => {
+    const o = byId.get(st.id) || null, pid = st.parent ?? "__raw__", inCols = cols.get(pid) || [];
     let status;
     if (running) {
       const j = js.get(st.id);
       if (j) status = j.status; else if (pending) { status = "running"; pending = false; } else status = "stale";
-    } else status = S.dirty || !o ? "stale" : o.status;
-    out.push({ id: st.id, step: st, parent: pid, implicit: !!st.implicit, skill: S.skillById[st.skill], status, outcome: o, schemaIn: inCols, prevCols: inCols });
+    } else status = stale.has(st.id) || !o ? "stale" : o.status;
+    // 내보내기는 마지막 '전체 실행' 결과를 쓴다: 그 뒤 설정·원본이 바뀌었으면 다시 전체 실행해야 한다
+    const fo = fullBy.get(st.id), needsFull = !fo || fullStale.has(st.id);
+    const exportWhy = !fo ? "전체 실행 결과 없음" : needsFull ? "전체 실행 뒤 설정·원본이 바뀜 (다시 전체 실행 필요)"
+      : fo.status === "error" ? "오류로 결과 없음" : fo.status === "blocked" ? "건너뜀" : !fo.out_path?.endsWith(".parquet") ? "텍스트 결과(표 아님)" : "";
+    out.push({ id: st.id, step: st, parent: pid, implicit: !!st.implicit, skill: S.skillById[st.skill], status, outcome: o, schemaIn: inCols, prevCols: inCols,
+      prevRows: rows.get(pid) ?? null, fullOutcome: fo || null, exportWhy, needsFull });
     cols.set(st.id, o && o.columns?.length ? o.columns : inCols);
+    rows.set(st.id, o && o.rows !== null && o.rows !== undefined ? o.rows : rows.get(pid) ?? null);
   });
   const nodes = out.map((it) => ({ id: it.id, parent: it.parent })), lay = layoutTree(nodes);
   const pos = new Map(out.map((it) => [it.id, it]));
@@ -67,8 +76,9 @@ export function refreshStatus() {
   refreshCards(ctx);
   renderAttachBar(items);
   const badge = document.getElementById("mode-badge");
-  badge.textContent = S.outcomes.mode === "sample" ? `샘플 ${fmtCount(S.outcomes.sample_rows)}행` : S.outcomes.mode === "full" ? "전체 실행 결과" : "";
+  badge.textContent = S.outcomes.mode === "sample" ? `샘플 ${fmtCount(S.outcomes.sample_rows)}행${S.outcomes.sample_method === "random" ? " (무작위)" : ""}` : S.outcomes.mode === "full" ? "전체 실행 결과" : "";
   document.getElementById("btn-mode").textContent = S.mode === "sample" ? "샘플" : "전체";
+  document.getElementById("btn-cancel-run").hidden = !(S.job?.id && ["queued", "running"].includes(S.job.status));
 }
 
 // "여기서 분기" 상태 안내: 다음에 고른 스킬이 이 단계에서 갈라지는 새 분기가 된다
@@ -96,15 +106,43 @@ export async function flushPending({ run = true } = {}) {
   clearTimeout(putTimer);
   const p = pending; pending = null;
   if (!p) return true;
-  try { await put(`/datasets/${p.id}/pipeline`, p.body); } catch (e) { toast(e.message); return false; }
+  try { await put(`/datasets/${p.id}/pipeline`, p.body); } catch (e) {
+    if (!pending && !(e.status >= 400 && e.status < 500)) pending = p;  // 네트워크·서버 오류면 다음 저장 때 다시 보낸다
+    toast(`파이프라인을 저장하지 못했습니다: ${e.message}`); return false;
+  }
   if (p.id === S.active) { refreshStatus(); if (run && S.mode === "sample") runNow("sample"); }
   return true;
 }
+// 탭을 닫거나 새로고침할 때 아직 보내지 않은 편집을 잃지 않는다 (keepalive 요청은 페이지가 닫혀도 끝까지 간다)
+window.addEventListener("beforeunload", () => {
+  if (pending) fetch(`/api/datasets/${pending.id}/pipeline`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(pending.body) });
+});
+
+// 되돌리기: 데이터셋별 편집 전 스냅숏 스택. 같은 파라미터를 연달아 입력하면 한 번으로 친다
+const history = new Map();
+let snap = [], lastKey = null;
+function remember(key = null) {
+  if (key && key === lastKey) return;
+  lastKey = key;
+  const h = history.get(S.active) || []; h.push(snap); if (h.length > 100) h.shift(); history.set(S.active, h);
+}
+const resetHistory = () => { snap = structuredClone(S.pipeline.steps); lastKey = null; };
+function undo() {
+  const h = history.get(S.active);
+  if (!h?.length) return toast("되돌릴 편집이 없습니다", 2000);
+  S.pipeline.steps = h.pop(); resetHistory();
+  if (!S.pipeline.steps.some((s) => s.id === S.selected)) S.selected = null;
+  S.attach = null; S.editSeq++; renderStructure(); schedulePut();
+  toast("되돌렸습니다", 2000);
+}
 function commit() {
-  S.dirty = true; S.editSeq++;
+  remember(); snap = structuredClone(S.pipeline.steps);
+  S.editSeq++;
   renderStructure();
   schedulePut();
 }
+const undoToast = (msg) => toast(`${msg} (Ctrl+Z로 되돌리기)`, 8000, { label: "되돌리기", fn: undo });
+const nextId = () => newStepId([...S.pipeline.steps, ...[...S.outcomes.steps || [], ...S.full.steps || []].map((o) => ({ id: o.step_id }))]);  // 지운 단계의 id(와 그 옛 결과)를 다시 쓰지 않는다
 const stepIdx = (id) => S.pipeline.steps.findIndex((s) => s.id === id);
 const fullTree = () => expand(S.pipeline.steps, kindOf, S.dataset.source_path);
 const apply = (f) => { const errs = orderErrors(f, kindOf); if (errs.length) { toast(errs[0]); return false; } S.pipeline.steps = compact(f); return true; };
@@ -112,8 +150,9 @@ const remapParent = (steps, from, to) => steps.forEach((s) => { if (s.parent ===
 
 // opts.afterId: 이 단계 뒤에 추가(없으면 '여기서 분기' 지정 → 선택한 카드 → 마지막), opts.branch: 새 분기로 강제
 ctx.actions.addStep = (skillId, opts = {}) => {
+  if (!S.dataset) return toast("먼저 위쪽 '＋ 파일 추가'로 데이터 파일을 여세요");
   const sk = S.skillById[skillId], steps = S.pipeline.steps;
-  const step = { id: newStepId(steps), skill: skillId, params: defaultParams(sk), enabled: true };
+  const step = { id: nextId(), skill: skillId, params: defaultParams(sk), enabled: true };
   const target = opts.afterId ?? S.attach ?? S.selected, branch = opts.branch ?? !!S.attach;
   if (sk.kind === "table") {
     const f = fullTree();
@@ -140,17 +179,18 @@ ctx.actions.removeStep = (id) => {
   if (S.selected === id) S.selected = null;
   if (S.attach === id) S.attach = null;
   commit();
+  undoToast(`'${S.skillById[gone.skill]?.name || gone.skill}' 단계를 삭제했습니다`);
 };
 ctx.actions.toggleStep = (id, on) => { const s = S.pipeline.steps.find((x) => x.id === id); if (s) { s.enabled = on; commit(); } };
 ctx.actions.duplicateStep = (id) => {
   const f = fullTree(), s = f.find((x) => x.id === id);
   if (kindOf(s.skill) === "load") return toast("load 스킬은 하나만 쓸 수 있습니다");
-  if (apply(addAfter(f, { ...structuredClone(s), id: newStepId(S.pipeline.steps) }, id))) commit();
+  if (apply(addAfter(f, { ...structuredClone(s), id: nextId() }, id))) commit();
 };
 ctx.actions.branchStep = (id) => {  // 같은 부모에서 갈라지는 형제 분기로 복제
   const f = fullTree(), s = f.find((x) => x.id === id);
   if (kindOf(s.skill) !== "table") return toast("분기로 복제할 수 있는 것은 표 스킬뿐입니다");
-  const copy = { ...structuredClone(s), id: newStepId(S.pipeline.steps) };
+  const copy = { ...structuredClone(s), id: nextId() };
   if (apply(branchCopy(f, id, copy))) { S.selected = copy.id; commit(); }
 };
 // 그래프에서 노드를 다른 노드 위로 끌어다 놓기: 그 노드(와 뒤따르는 단계)가 대상 노드의 새 분기/뒤로 옮겨진다
@@ -164,8 +204,10 @@ ctx.actions.canMoveNode = (id, to) => !!movePlan(id, to);
 ctx.actions.moveNode = (id, to) => { const r = movePlan(id, to); if (r && apply(r)) { S.selected = id; commit(); } };
 ctx.actions.clearAll = async () => {
   if (!S.pipeline.steps.length) return toast("삭제할 단계가 없습니다");
-  if (!(await confirmBox(`이 파일의 전처리 단계 ${S.pipeline.steps.length}개를 모두 삭제할까요? (원본 파일은 그대로이고, 되돌릴 수 없습니다)`, "모두 삭제"))) return;
+  const n = S.pipeline.steps.length;
+  if (!(await confirmBox(`이 파일의 전처리 단계 ${n}개를 모두 삭제할까요? (원본 파일은 그대로입니다. Ctrl+Z로 되돌릴 수 있습니다)`, "모두 삭제"))) return;
   S.pipeline.steps = []; S.selected = null; S.attach = null; commit();
+  undoToast(`단계 ${n}개를 모두 삭제했습니다`);
 };
 ctx.actions.exportStep = (id) => openExport([id]);
 ctx.actions.attachHere = (id) => { S.attach = S.attach === id ? null : id; S.selected = id; refreshStatus(); };
@@ -179,13 +221,14 @@ ctx.actions.setParam = (id, name, value) => {
   if (!st) { // 자동 load를 수정하면 실제 단계로 만든다 (그 load를 부모로 둔 분기도 새 id로 옮긴다)
     const f = fullTree(), i = f.findIndex((s) => s.id === id && s.implicit);
     if (i < 0) return;
-    const nid = newStepId(S.pipeline.steps);
+    const nid = nextId();
     f[i] = { ...f[i], id: nid, implicit: false, params: defaultParams(S.skillById[f[i].skill]) };
     f.forEach((s) => { if (s.parent === id) s.parent = nid; });
     S.pipeline.steps = compact(f); st = S.pipeline.steps.find((s) => s.id === nid);
   }
   if (value === undefined) delete st.params[name]; else st.params[name] = value;
-  S.dirty = true; S.editSeq++;
+  remember(`${st.id}:${name}`); snap = structuredClone(S.pipeline.steps);
+  S.editSeq++;
   schedulePut();  // 폼은 다시 그리지 않는다 (입력 포커스 유지)
   refreshStatus();
 };
@@ -203,11 +246,11 @@ export async function runNow(mode) {
   const id = S.active;
   if (running.has(id)) { rerun.set(id, mode); return; }
   running.add(id);
-  const seq = S.editSeq, here = () => S.active === id;  // 실행 중 탭을 바꿔도 다른 데이터셋 화면을 건드리지 않는다
+  const here = () => S.active === id;  // 실행 중 탭을 바꿔도 다른 데이터셋 화면을 건드리지 않는다
   try {
     await flushPending({ run: false });  // 방금 한 편집이 아직 저장 전이면 먼저 저장
     const { job_id } = await post(`/datasets/${id}/run`, { mode });
-    if (here()) { S.job = { status: "queued", steps: [] }; refreshStatus(); }
+    if (here()) { S.job = { id: job_id, status: "queued", steps: [] }; refreshStatus(); }
     let j;
     for (;;) {
       j = await get(`/jobs/${job_id}`);
@@ -215,10 +258,7 @@ export async function runNow(mode) {
       if (["done", "error", "cancelled"].includes(j.status)) break;
       await sleep(400);
     }
-    if (here()) {
-      S.outcomes = (await get(`/datasets/${id}`)).outcomes;
-      S.dirty = S.editSeq !== seq;
-    }
+    if (here()) applyResults(await get(`/datasets/${id}`));
     if (j.status === "error" && j.error) toast(`오류: ${j.error}`);
   } catch (e) { toast(e.message); }
   finally {
@@ -247,14 +287,16 @@ function renderTabs() {
     host.append(item);
   }
 }
+function applyResults(d) { S.outcomes = d.outcomes; S.full = d.full_outcomes || { mode: null, steps: [] }; S.sourceSig = d.source_sig ?? null; }
 export async function loadDataset(id, { forceRun = false } = {}) {
   await flushPending({ run: false });  // 떠나는 데이터셋의 대기 중 편집을 잃지 않는다
   const d = await get(`/datasets/${id}`);
-  S.active = id; S.dataset = d.dataset; S.linked = d.linked; S.pipeline = d.pipeline; S.outcomes = d.outcomes;
-  S.selected = null; S.attach = null; S.dirty = false; S.job = null;
+  S.active = id; S.dataset = d.dataset; S.linked = d.linked; S.pipeline = d.pipeline; applyResults(d);
+  S.selected = null; S.attach = null; S.job = null; resetHistory();
   document.getElementById("cards").replaceChildren();  // 카드·폼은 데이터셋마다 새로 만든다
   renderTabs(); renderStructure();
-  if ((forceRun || !d.outcomes.steps.length) && d.linked && S.mode === "sample") runNow("sample");
+  // 결과가 없거나 낡았으면(다른 탭에서 실행이 중단됐거나 원본이 바뀜) 샘플을 다시 돌린다. 바뀌지 않은 단계는 캐시라 빠르다
+  if (d.linked && S.mode === "sample" && (forceRun || view().some((it) => !it.raw && it.status === "stale"))) runNow("sample");
 }
 export async function reloadDatasets(selectId) {
   S.datasets = await get("/datasets");
@@ -290,6 +332,13 @@ async function init() {
   document.getElementById("btn-expand-all").onclick = () => setAllCollapsed(false);
   document.getElementById("btn-mode").onclick = () => { S.mode = S.mode === "sample" ? "full" : "sample"; refreshStatus(); if (S.mode === "sample") runNow("sample"); };
   document.getElementById("btn-run").onclick = () => runNow(S.mode);
+  document.getElementById("btn-cancel-run").onclick = async () => { if (S.job?.id) { try { await post(`/jobs/${S.job.id}/cancel`); } catch (e) { toast(e.message); } } };
+  document.addEventListener("keydown", (e) => {  // Ctrl+Z: 입력 칸 밖에서만 (입력 칸에서는 브라우저의 글자 되돌리기)
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== "z") return;
+    // 글자를 입력하는 칸에서는 브라우저의 글자 되돌리기 (체크박스 등은 이 앱의 되돌리기)
+    if (e.target.closest?.("textarea, select, [contenteditable], input:not([type=checkbox]):not([type=radio]):not([type=button])") || document.querySelector("dialog[open]")) return;
+    e.preventDefault(); undo();
+  });
   document.getElementById("btn-reload-skills").onclick = async () => { try { await loadSkills(true); toast("스킬을 다시 읽었습니다"); } catch (e) { toast(e.message); } };
   const cards = document.getElementById("cards");
   cards.ondragover = (e) => { if (e.dataTransfer.types.includes("text/prep-skill")) e.preventDefault(); };
@@ -303,7 +352,7 @@ async function init() {
     }
     ctx.actions.addStep(id, { afterId, branch: false });
   };
-  initDialogs({ S, view, toast, reloadDatasets, loadDataset, runNow });
+  initDialogs({ S, view, toast, reloadDatasets, loadDataset, runNow, refreshStatus, remember });
   await loadSkills();
   await reloadDatasets();
 }

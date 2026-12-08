@@ -37,6 +37,7 @@ class RunCtx:
     sample_rows: int | None
     con: Any  # duckdb connection
     tmp_dir: Path
+    sample_method: str = "head"  # head = 앞 N행, random = 파일 전체에서 N행 무작위 (원래 순서 유지)
 
 
 def _col_refs(p: "Param", v):

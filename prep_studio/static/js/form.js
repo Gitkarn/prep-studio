@@ -25,8 +25,9 @@ function widget(p, value, schema, set) {
     }
     case "column": {
       if (!names.length) return textInput(value ?? "", (v) => set(v || undefined));
-      const s = el("select");
-      ["", ...names].forEach((n) => { const op = el("option", "", n || "(선택 안 함)"); op.value = n; s.append(op); });
+      const s = el("select"), gone = value && !names.includes(value);  // 앞 단계가 바뀌어 없어진 컬럼도 보이게 남긴다
+      ["", ...names, ...(gone ? [value] : [])].forEach((n) => { const op = el("option", "", n === value && gone ? `${n} (입력에 없음)` : n || "(선택 안 함)"); op.value = n; s.append(op); });
+      s.classList.toggle("missing", !!gone); if (gone) s.title = `'${value}' 컬럼이 지금 입력에 없습니다`;
       s.value = value ?? "";
       s.onchange = () => set(s.value || undefined);
       return s;
@@ -35,17 +36,18 @@ function widget(p, value, schema, set) {
       if (!names.length) return textInput((value || []).join(", "), (v) => set(csv(v)), "쉼표로 구분");
       const box = el("div"), q = el("input"), list = el("div", "checklist");
       q.type = "search"; q.placeholder = "컬럼 검색"; q.hidden = names.length < 8;
-      const cur = new Set(value || []);
-      names.forEach((n) => {
-        const l = el("label"), c = el("input"); c.type = "checkbox"; c.checked = cur.has(n);
-        c.onchange = () => { c.checked ? cur.add(n) : cur.delete(n); set(names.filter((x) => cur.has(x))); };
-        l.append(c, document.createTextNode(n)); l.dataset.name = n; list.append(l);
+      const cur = new Set(value || []), all = [...names, ...[...cur].filter((x) => !names.includes(x))];  // 없어진 선택 컬럼은 '입력에 없음'으로 맨 뒤에
+      all.forEach((n) => {
+        const l = el("label", names.includes(n) ? "" : "missing"), c = el("input"); c.type = "checkbox"; c.checked = cur.has(n);
+        c.onchange = () => { c.checked ? cur.add(n) : cur.delete(n); set(all.filter((x) => cur.has(x))); };
+        l.append(c, document.createTextNode(names.includes(n) ? n : `${n} (입력에 없음)`)); l.dataset.name = n; list.append(l);
+        if (!names.includes(n)) l.title = "이 컬럼은 지금 입력에 없습니다. 체크를 해제하면 목록에서 빠집니다";
       });
       q.oninput = () => list.querySelectorAll("label").forEach((l) => { l.hidden = !!q.value && !l.dataset.name.toLowerCase().includes(q.value.toLowerCase()); });
       // 전체 선택/해제: 검색으로 걸러진 상태면 보이는 컬럼에만 적용한다 (한 번의 변경으로 저장)
       const bulk = (on) => {
         list.querySelectorAll("label").forEach((l) => { if (!l.hidden) { l.firstChild.checked = on; on ? cur.add(l.dataset.name) : cur.delete(l.dataset.name); } });
-        set(names.filter((x) => cur.has(x)));
+        set(all.filter((x) => cur.has(x)));
       };
       const tools = el("div", "checklist-tools"), mkBtn = (t, on) => { const b = el("button", "link", t); b.type = "button"; b.onclick = () => bulk(on); return b; };
       tools.append(mkBtn("전체 선택", true), mkBtn("전체 해제", false));

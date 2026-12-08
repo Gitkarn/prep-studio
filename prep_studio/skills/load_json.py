@@ -1,5 +1,5 @@
 from prep_studio.engine.sqlutil import qi, qs
-from prep_studio.skills._util import check_nonempty
+from prep_studio.skills._util import check_nonempty, sample_sql
 from prep_studio.skills.base import Param, Skill, SkillResult
 
 
@@ -29,8 +29,7 @@ class S(Skill):
         for name, typ in zip(rel.columns, rel.types):
             walk(qi(name), typ, name, 0)
         q = f"SELECT {', '.join(sel)} FROM read_json_auto({src})"
-        if ctx.sample_rows:
-            q += f" LIMIT {int(ctx.sample_rows)}"
+        q = sample_sql(q, ctx)
         if params.get("explode_arrays"):
             for c in lists:
                 q = f"SELECT * REPLACE (unnest({qi(c)}) AS {qi(c)}) FROM ({q})"

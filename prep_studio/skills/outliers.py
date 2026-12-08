@@ -1,11 +1,12 @@
 from prep_studio.engine.sqlutil import IN, qi, qs
+from prep_studio.skills._util import is_integer
 from prep_studio.skills.base import Param, Skill, SkillResult
 
 ACTION_KO = {"null": "NULL로 바꿨습니다", "clip": "경계값으로 잘랐습니다", "drop": "삭제했습니다"}
 
 
 class S(Skill):
-    id = "outliers"; name = "이상치 처리"; category = "정리"; kind = "table"; version = 1
+    id = "outliers"; name = "이상치 처리"; category = "정리"; kind = "table"; version = 2
     description = "IQR / z-score / 범위 기준으로 이상치를 NULL 처리, 경계값으로 자르기, 행 삭제합니다."
     params = [
         Param("columns", "columns", "대상 컬럼", [], required=True),
@@ -44,10 +45,12 @@ class S(Skill):
         excl = f" EXCLUDE ({', '.join(f'__lo{i}, __hi{i}' for i in range(len(items)))})" if join else ""
         if action == "drop":
             return f"{cte}SELECT *{excl} FROM {IN}{join} WHERE NOT ({' OR '.join(outl)})"
-        rep = []
+        rep, types = [], dict(schema)
         for (c, x, lo, hi), o in zip(items, outl):
             if action == "null":
                 rep.append(f"CASE WHEN {o} THEN NULL ELSE {qi(c)} END AS {qi(c)}")
+            elif is_integer(types[c]):  # 정수 컬럼은 경계 안쪽의 정수로 잘라 타입을 유지한다
+                rep.append(f"CAST(CASE WHEN {x} < {lo} THEN ceil({lo}) WHEN {x} > {hi} THEN floor({hi}) ELSE {x} END AS {types[c]}) AS {qi(c)}")
             else:
                 rep.append(f"CASE WHEN {x} < {lo} THEN {lo} WHEN {x} > {hi} THEN {hi} ELSE {x} END AS {qi(c)}")
         return f"{cte}SELECT *{excl} REPLACE ({', '.join(rep)}) FROM {IN}{join}"

@@ -198,3 +198,23 @@ test("moveSubtree: 노드와 뒤따르는 단계를 대상의 마지막 자식�
   const up = moveSubtree(f, "s1", "load-auto");     // 자동 로드 밑으로 (새 분기)
   assert.deepEqual([par(up).s1, par(up).s0], ["load-auto", "load-auto"]);
 });
+
+test("staleIds: 바뀐 단계와 그 뒤 단계, 결과 없는 단계, 원본 변경", async () => {
+  const { staleIds, expand } = await import("../prep_studio/static/js/logic.js");
+  const kindOf = (id) => (id.startsWith("load") ? "load" : "table");
+  const steps = [{ id: "s0", skill: "sort", params: { by: [{ column: "a" }] } }, { id: "s1", skill: "noop", params: {} }, { id: "s2", skill: "noop", params: { x: 1, y: 2 }, parent: "s0" }];
+  const ran = { pipeline: { steps: structuredClone(steps) }, source: { size: 5, mtime_ns: 9 },
+    steps: ["load-auto", "s0", "s1", "s2"].map((step_id) => ({ step_id })) };
+  const sig = { size: 5, mtime_ns: 9 };
+  const cur = (st) => expand(st, kindOf, "d.csv");
+  assert.deepEqual([...staleIds(cur(steps), ran, kindOf, "d.csv", sig)], []);
+  const reordered = structuredClone(steps); reordered[2].params = { y: 2, x: 1 };  // 키 순서만 다름
+  assert.deepEqual([...staleIds(cur(reordered), ran, kindOf, "d.csv", sig)], []);
+  const edited = structuredClone(steps); edited[0].params.by[0].column = "b";
+  assert.deepEqual([...staleIds(cur(edited), ran, kindOf, "d.csv", sig)].sort(), ["s0", "s1", "s2"]);
+  const added = [...structuredClone(steps), { id: "s3", skill: "noop", params: {}, parent: "s1" }];
+  assert.deepEqual([...staleIds(cur(added), ran, kindOf, "d.csv", sig)], ["s3"]);
+  const reused = structuredClone(steps); reused[2].skill = "sort";  // 같은 id, 다른 스킬
+  assert.deepEqual([...staleIds(cur(reused), ran, kindOf, "d.csv", sig)], ["s2"]);
+  assert.equal(staleIds(cur(steps), ran, kindOf, "d.csv", { size: 6, mtime_ns: 9 }).size, 4);
+});

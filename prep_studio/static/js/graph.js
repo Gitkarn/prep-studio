@@ -7,7 +7,9 @@ const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 // items: [{id,parent,depth,lane,hue,branch,label,sub,status,edge}] — edge는 부모→이 노드 간선의 라벨(행×열).
 // x는 깊이, y는 분기 줄(lane)이다. 분기는 부모 노드에서 갈라져 나오는 곡선으로 그린다.
 const VG = 18;
+let dragging = false, deferred = null;  // 끄는 중에는 다시 그리지 않고, 놓은 뒤 마지막 상태로 그린다
 export function renderGraph(ctx, items) {
+  if (dragging) { deferred = [ctx, items]; return; }
   const host = document.getElementById("graph");
   const maxD = Math.max(0, ...items.map((i) => i.depth)), lanes = Math.max(1, ...items.map((i) => i.lane + 1));
   const pos = new Map(items.map((it) => [it.id, { x: PAD + it.depth * (W + GAP), y: 22 + it.lane * (H + VG) }]));
@@ -52,7 +54,7 @@ export function renderGraph(ctx, items) {
         const move = (ev) => {
           const dx = ev.clientX - sx, dy = ev.clientY - sy;
           if (!on && Math.hypot(dx, dy) < 6) return;
-          if (!on) { on = true; g.classList.add("dragging"); }
+          if (!on) { on = true; dragging = true; g.classList.add("dragging"); }
           g.setAttribute("transform", `translate(${dx} ${dy})`);
           const t = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("g.node");
           over = t && t !== g ? t.dataset.stepId : null;
@@ -63,8 +65,10 @@ export function renderGraph(ctx, items) {
           window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
           if (!on) return;
           moved = true; setTimeout(() => { moved = false; }, 0);
+          dragging = false;
           g.removeAttribute("transform"); g.classList.remove("dragging"); clear();
-          if (over && ctx.actions.canMoveNode(it.id, over)) ctx.actions.moveNode(it.id, over);
+          if (over && ctx.actions.canMoveNode(it.id, over)) { deferred = null; ctx.actions.moveNode(it.id, over); }
+          else if (deferred) { const [c, i] = deferred; deferred = null; renderGraph(c, i); }
         };
         window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
       };
@@ -75,11 +79,13 @@ export function renderGraph(ctx, items) {
   ctx.graphWidth = { W, GAP, PAD };
 }
 
+let lastActive = null;
 export function setActiveNode(id) {
   const host = document.getElementById("graph");
   host.querySelectorAll(".node").forEach((n) => n.classList.toggle("active", n.dataset.stepId === id));
   const n = host.querySelector(`.node[data-step-id="${CSS.escape(id)}"] rect`);
-  if (n) {
+  if (n && id !== lastActive) {  // 활성 노드가 바뀔 때만 스크롤: 실행 중 갱신마다 그래프가 제자리로 튀지 않게
+    lastActive = id;
     const x = +n.getAttribute("x"), y = +n.getAttribute("y");
     host.scrollLeft = Math.max(0, x - host.clientWidth / 2 + W / 2);
     host.scrollTop = Math.max(0, y - host.clientHeight / 2 + H / 2);

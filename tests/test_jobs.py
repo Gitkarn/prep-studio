@@ -64,7 +64,7 @@ def test_batch_exports_every_branch_leaf(jm, ws, mk, write_csv):
     outs = [p for c in b["children"] for p in jm.get(c)["outputs"]]
     assert b["status"] == "done" and sorted(Path(p).name for p in outs) == ["t1.b1.prep.parquet", "t1.b2.prep.parquet"]
     import json
-    meta = json.loads(Path(outs[0]).with_suffix(".json").read_text(encoding="utf-8"))
+    meta = json.loads(Path(outs[0] + ".json").read_text(encoding="utf-8"))
     assert [s["id"] for s in meta["steps"]][:2] == ["load-auto", "s0"] and len(meta["steps"]) == 3  # 다른 분기는 제외
 
 

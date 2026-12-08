@@ -1,6 +1,6 @@
 // DOM에 의존하지 않는 순수 로직 (tests/ui_logic.test.mjs 로 검증)
 export const RANK = { text: 0, load: 1, table: 2 };
-const DEFAULT_LOAD = { csv: "load-delimited", tsv: "load-delimited", txt: "load-delimited", parquet: "load-parquet", pq: "load-parquet", json: "load-json", ndjson: "load-json", log: "load-log" };
+const DEFAULT_LOAD = { csv: "load-delimited", tsv: "load-delimited", txt: "load-delimited", parquet: "load-parquet", pq: "load-parquet", json: "load-json", ndjson: "load-json", log: "load-log", xlsx: "load-excel" };
 
 // 카드 접기 상태 계획. prev={ids,c}|undefined, c[id]=true면 접힘. 반환값을 그대로 저장한다.
 // 처음 보는 파일: 마지막 카드만 펼침(단계가 없으면 전부 펼침) / 카드 추가: 새 카드만 펼치고 나머지는 접음
@@ -215,4 +215,21 @@ export function moveSubtree(full, id, targetId) {
   moved[0].parent = targetId;
   rest.splice(subtreeEnd(rest, targetId), 0, ...moved);
   return rest.every((s, i) => s.id === full[i].id && s.parent === full[i].parent) ? null : rest;
+}
+
+// 키 순서와 무관한 JSON (서버가 저장한 파라미터와 화면의 파라미터를 비교할 때)
+export const stableStr = (v) => JSON.stringify(v, (k, x) => (x && typeof x === "object" && !Array.isArray(x)
+  ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x));
+const sigOf = (s) => stableStr([s.skill, s.params || {}, s.enabled !== false, s.parent ?? null]);
+
+// 마지막 실행 이후 결과가 낡은 단계 id: 실행 당시 파이프라인(outcomes.pipeline)과 정의가 다르거나, 결과가 없거나,
+// 부모가 낡았거나, 원본 파일이 실행 뒤 바뀐 경우. full은 expand()한 현재 단계(부모 명시, 위상 순서)
+export function staleIds(full, outcomes, kindOf, sourcePath, sourceSig) {
+  const out = new Set(), done = new Set((outcomes?.steps || []).map((o) => o.step_id));
+  const ran = outcomes?.pipeline ? new Map(expand(outcomes.pipeline.steps || [], kindOf, sourcePath).map((s) => [s.id, sigOf(s)])) : null;
+  const src = outcomes?.source, srcChanged = !!(src && sourceSig && (src.size !== sourceSig.size || src.mtime_ns !== sourceSig.mtime_ns));
+  for (const s of full) {
+    if (srcChanged || !done.has(s.id) || (ran && ran.get(s.id) !== sigOf(s)) || (s.parent && out.has(s.parent))) out.add(s.id);
+  }
+  return out;
 }

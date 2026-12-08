@@ -4,7 +4,9 @@ export async function api(method, path, body) {
   try { data = await r.json(); } catch { /* 본문 없음 */ }
   if (!r.ok) {
     const d = data && data.detail;
-    const e = new Error(Array.isArray(d) ? d.join("; ") : d || r.statusText);
+    // FastAPI 검증 오류(422)는 {loc, msg} 객체 목록이다
+    const fmt = (x) => (typeof x === "string" ? x : x && x.msg ? `${(x.loc || []).filter((k) => k !== "body").join(".")}: ${x.msg}` : JSON.stringify(x));
+    const e = new Error(Array.isArray(d) ? d.map(fmt).join("; ") : typeof d === "object" && d ? fmt(d) : d || r.statusText);
     e.status = r.status;
     throw e;
   }

@@ -1,7 +1,7 @@
 import re
 
 from prep_studio.engine.sqlutil import qi, qs
-from prep_studio.skills._util import check_nonempty
+from prep_studio.skills._util import check_nonempty, sample_sql
 from prep_studio.skills.base import Param, Skill, SkillResult
 
 TS_NAMES = {"ts", "timestamp", "time"}
@@ -26,7 +26,7 @@ class S(Skill):
         lines = (f"read_csv({qs(str(ctx.in_path))}, columns={{'line': 'VARCHAR'}}, delim='\\x01', quote='', "
                  f"escape='', header=false, auto_detect=false)")
         if ctx.sample_rows:
-            lines = f"(SELECT * FROM {lines} LIMIT {int(ctx.sample_rows)})"
+            lines = f"({sample_sql(f'SELECT * FROM {lines}', ctx)})"
         cols = []
         for n in names:
             e = f"CASE WHEN m THEN s.{qi(n)} END"

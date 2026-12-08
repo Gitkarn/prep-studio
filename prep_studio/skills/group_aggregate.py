@@ -20,6 +20,10 @@ class S(Skill):
 
     def validate(self, p, schema):
         errs = super().validate(p, schema)
+        if not (p.get("keys") or p.get("time_column") or p.get("aggs")):
+            errs.append("그룹 키, 시간 컬럼, 집계 중 하나 이상을 정하세요")
+        if any(not a.get("column") for a in p.get("aggs") or []):
+            errs.append("집계 목록에 컬럼을 고르지 않은 줄이 있습니다")
         if p.get("time_column"):
             try:
                 ns = parse_duration(p.get("interval", ""))

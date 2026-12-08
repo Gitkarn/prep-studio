@@ -1,3 +1,5 @@
+import csv
+
 from prep_studio.engine.safe_expr import ExprError, check_expr
 from prep_studio.engine.sqlutil import IN, qi, qs
 from prep_studio.skills._util import lit_for
@@ -7,12 +9,13 @@ OPS = ["=", "!=", ">", ">=", "<", "<=", "contains", "startswith", "endswith", "i
 
 
 class S(Skill):
-    id = "filter-rows"; name = "행 필터"; category = "정리"; kind = "table"; version = 1
+    id = "filter-rows"; name = "행 필터"; category = "정리"; kind = "table"; version = 2
     description = "조건을 만족하는 행만 남깁니다. 조건 목록 또는 안전한 수식을 쓸 수 있습니다."
     params = [
         Param("mode", "enum", "방식", "conditions", options=["conditions", "expr"]),
         Param("conditions", "list", "조건", [], visible_if={"mode": "conditions"}, item=[
-            Param("column", "column", "컬럼"), Param("op", "enum", "연산", "=", options=OPS), Param("value", "str", "값")]),
+            Param("column", "column", "컬럼"), Param("op", "enum", "연산", "=", options=OPS), Param("value", "str", "값")],
+              help="!= 는 NULL 행을 남깁니다. in 은 쉼표로 구분하고, 쉼표가 든 값은 \"큰따옴표\"로 감쌉니다"),
         Param("combine", "enum", "조건 결합", "and", options=["and", "or"], visible_if={"mode": "conditions"}),
         Param("expr", "expr", "수식", "", visible_if={"mode": "expr"}, help="예: value > 3 and group = 'a'"),
     ]
@@ -43,8 +46,11 @@ class S(Skill):
                 elif op == "endswith":
                     parts.append(f"ends_with(CAST({col} AS VARCHAR), {qs(v)})")
                 elif op == "in":
-                    parts.append(f"{col} IN ({', '.join(lit_for(x.strip(), t) for x in v.split(','))})")
-                elif op in ("=", "!=", ">", ">=", "<", "<="):
+                    vals = next(csv.reader([v], skipinitialspace=True), [])
+                    parts.append(f"{col} IN ({', '.join(lit_for(x.strip(), t) for x in vals) or 'NULL'})")
+                elif op == "!=":  # NULL은 '그 값이 아님'이므로 남긴다
+                    parts.append(f"{col} IS DISTINCT FROM {lit_for(v, t)}")
+                elif op in ("=", ">", ">=", "<", "<="):
                     parts.append(f"{col} {op} {lit_for(v, t)}")
                 else:
                     raise ValueError(f"알 수 없는 연산: {op}")
