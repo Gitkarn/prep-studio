@@ -8,3 +8,4 @@ workspace/
 node_modules/
 .pytest_cache/
 .tmp/
+/data/
