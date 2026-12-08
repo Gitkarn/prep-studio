@@ -18,7 +18,7 @@ function widget(p, value, schema, set) {
     }
     case "enum": {
       const s = el("select");
-      (p.options || []).forEach((o) => { const op = el("option", "", o === "\t" ? "탭" : o); op.value = o; s.append(op); });
+      (p.options || []).forEach((o) => { const op = el("option", "", p.labels?.[o] ?? (o === "\t" ? "탭" : o)); op.value = o; s.append(op); });
       s.value = value ?? p.default ?? "";
       s.onchange = () => set(s.value);
       return s;

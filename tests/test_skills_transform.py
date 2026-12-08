@@ -154,3 +154,11 @@ def test_sort_multi(tmp_path):
     rows = [(2, "a"), (1, "b"), (2, "c")]
     _, data, _ = go("sort", {"by": [{"column": "k"}, {"column": "v", "desc": True}]}, rows, "k BIGINT, v VARCHAR", tmp_path)
     assert data == [(1, "b"), (2, "c"), (2, "a")]
+
+
+def test_sort_order_asc_desc(tmp_path):
+    rows = [(2, "a"), (1, "b"), (2, "c")]
+    by = [{"column": "k", "order": "desc"}, {"column": "v", "order": "asc"}]
+    _, data, _ = go("sort", {"by": by}, rows, "k BIGINT, v VARCHAR", tmp_path)
+    assert data == [(2, "a"), (2, "c"), (1, "b")]
+    assert REG.get("sort").validate({"by": [{"column": "k", "order": "up"}]}, [("k", "BIGINT")])  # 허용되지 않은 방향

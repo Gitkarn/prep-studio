@@ -16,6 +16,7 @@ class Param:
     required: bool = False
     item: list["Param"] | None = None  # type == "list"일 때 객체의 필드들
     visible_if: dict | None = None
+    labels: dict | None = None  # enum 값 -> 화면에 보일 이름 (저장되는 값은 그대로)
 
     def describe(self) -> dict:
         d = {k: v for k, v in self.__dict__.items() if k != "item"}
