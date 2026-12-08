@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- prep-studio: 표(데이터)와, 그것을 다듬는 흐름(→) -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#58a6ff"/>
+      <stop offset="1" stop-color="#1f6feb"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#g)"/>
+  <!-- 표: 머리 행은 채우고, 몸통은 칸 선 -->
+  <rect x="10" y="14" width="34" height="36" rx="4" fill="none" stroke="#fff" stroke-width="4"/>
+  <rect x="10" y="14" width="34" height="11" rx="4" fill="#fff"/>
+  <path d="M10 37.5 H44 M27 25 V50" stroke="#fff" stroke-width="3.5"/>
+  <!-- 전처리 화살표 -->
+  <path d="M48 32 H56 M52.5 27.5 L57 32 L52.5 36.5" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
