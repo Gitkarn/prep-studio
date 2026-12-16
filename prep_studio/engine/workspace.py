@@ -134,6 +134,15 @@ class Workspace:
         with self.cache_lock():
             return self._clear_cache(dataset_id)
 
+    def sweep_cache(self) -> None:
+        with self.cache_lock():
+            active = self._active_cache_keys()
+            referenced = {key for ds in self.list_datasets() for key in self._dataset_cache_keys(ds["id"])}
+            for path in self.cache_dir.iterdir():
+                key = path.name.split(".")[0]
+                if key not in active and (key not in referenced or path.suffix == ".tmp"):
+                    path.unlink(missing_ok=True)
+
     # datasets
     def _dir(self, id: str) -> Path:
         d = self.root / "datasets" / id

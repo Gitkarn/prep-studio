@@ -44,6 +44,31 @@ def test_preserved_mtime_rewrite_invalidates_cache_and_export(ws, reg, cfg, mk, 
     assert second.status == "ok" and not second.cached
 
 
+def test_startup_sweep_keeps_latest_full_and_pinned_artifacts(ws, reg, cfg, mk, write_csv):
+    from prep_studio.engine.jobs import JobManager
+
+    src = write_csv("d.csv", "a\n1\n")
+    ds = mk(src, [])
+    orphan = run_pipeline(ws, reg, ds, "sample", cfg, sample_rows=2)[0]
+    full = run_pipeline(ws, reg, ds, "full", cfg)[0]
+    latest = run_pipeline(ws, reg, ds, "sample", cfg)[0]
+    pinned = ws.cache_dir / "pinned.txt"
+    pinned.write_text("artifact")
+    pinned.with_suffix(".json").write_text("{}")
+    staged = ws.cache_dir / "pinned.txt.pending.tmp"
+    staged.touch()
+    with ws.cache_pins() as pin:
+        pin("pinned")
+        mgr = JobManager(ws, reg)
+        try:
+            assert not orphan.out_path.exists() and not orphan.out_path.with_suffix(".json").exists()
+            for path in (full.out_path, latest.out_path, pinned):
+                assert path.exists() and path.with_suffix(".json").exists()
+            assert staged.exists()
+        finally:
+            mgr.shutdown()
+
+
 # I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)
 def test_enum_value_outside_options_is_rejected():
     schema = [("g", "VARCHAR"), ("v", "DOUBLE")]

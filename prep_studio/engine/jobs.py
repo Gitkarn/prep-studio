@@ -88,8 +88,7 @@ class JobManager:
         for d in ws.list_datasets():
             if d["name"] == PREFLIGHT:
                 ws.delete_dataset(d["id"])
-        for f in ws.cache_dir.glob("*.tmp"):
-            f.unlink(missing_ok=True)
+        ws.sweep_cache()
         for d in ws.tmp_dir.iterdir():
             if d.is_dir():
                 shutil.rmtree(d, ignore_errors=True)
