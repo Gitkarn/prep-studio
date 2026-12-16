@@ -68,6 +68,7 @@ class Skill:
     kind = "table"  # text | load | table
     version = 1
     description = ""
+    sample_note = ""
     params: list[Param] = []
 
     def validate(self, params: dict, schema: Schema | None) -> list[str]:
@@ -93,6 +94,9 @@ class Skill:
 
     def sql(self, params: dict, schema: Schema) -> str:
         raise NotImplementedError
+
+    def sql_sample(self, params: dict, schema: Schema, n: int | None) -> str:
+        return self.sql(params, schema)
 
     def run(self, params: dict, ctx: RunCtx) -> SkillResult:
         raise NotImplementedError

@@ -105,6 +105,23 @@ def test_batch_exports_every_leaf_from_its_own_run(monkeypatch, ws, reg, cfg, mk
     assert len({m["executed_at"] for m in exported}) == 1
 
 
+@pytest.mark.parametrize("method", ["head", "random"])
+def test_append_preview_caps_combined_secondary_inputs(method, ws, cfg, mk, write_csv):
+    from prep_studio.engine.runner import preview
+
+    src = write_csv("d.csv", "a\n1\n2\n3\n4\n")
+    right1 = write_csv("right1.csv", "a\n10\n")
+    right2 = write_csv("right2.csv", "a\n20\n21\n")
+    ds = mk(src, [("append-files", {"paths": [{"path": str(right1)}, {"path": str(right2)}]})])
+    ws.save_settings(sample_method=method)
+    out = run_pipeline(ws, REAL, ds, "sample", cfg, sample_rows=2)[-1]
+    assert out.status == "ok" and out.rows == 4
+    assert preview(out.out_path, 2, 10)["rows"] == [[10], [20]]
+    assert any("앞 2행" in w for w in out.warnings)
+    full = run_pipeline(ws, REAL, ds, "full", cfg)[-1]
+    assert full.status == "ok" and full.rows == 7 and not full.warnings
+
+
 # I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)
 def test_enum_value_outside_options_is_rejected():
     schema = [("g", "VARCHAR"), ("v", "DOUBLE")]

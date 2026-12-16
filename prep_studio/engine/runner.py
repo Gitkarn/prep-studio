@@ -83,10 +83,13 @@ def _execute_step(ws, skill, step, cur: Path, out: Path, sample_rows, con, sampl
         errs = skill.validate(params, schema)
         if errs:
             raise ValueError("; ".join(errs))
-        sql = skill.sql(params, schema).replace(IN, f"read_parquet({qs(str(cur))})")
+        sql = skill.sql_sample(params, schema, sample_rows).replace(IN, f"read_parquet({qs(str(cur))})")
         con.execute(f"COPY (SELECT * FROM ({sql})) TO {qs(str(tmp))} (FORMAT parquet)")
         os.replace(tmp, out)
-        return skill.report(params, con, cur, out)
+        res = skill.report(params, con, cur, out)
+        if sample_rows is not None and skill.sample_note:
+            res.warnings.append(skill.sample_note.format(n=sample_rows))
+        return res
     errs = skill.validate(step.params, None)
     if errs:
         raise ValueError("; ".join(errs))
@@ -168,7 +171,7 @@ def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin_cache
             if cached:
                 res = json.loads(meta.read_text(encoding="utf-8"))
             else:
-                r = _execute_step(ws, skill, step, cur, out, rows_cap, con, method)
+                r = _execute_step(ws, skill, step, cur, out, n_sample if skill.kind == "table" else rows_cap, con, method)
                 res = {"warnings": r.warnings, "stats": r.stats}
                 write_json(meta, res)
             o = StepOutcome(step.id, "ok", key, out, warnings=res["warnings"], stats=res["stats"], cached=cached,
