@@ -32,7 +32,11 @@ def lineage(steps: list[dict], step_id: str) -> list[dict]:
         i = next(i for i, s in enumerate(steps) if s["step_id"] == step_id)
         return steps[:i + 1]
     by_id, out, cur = {s["step_id"]: s for s in steps}, [], step_id
+    seen = set()
     while cur in by_id:
+        if cur in seen:
+            raise ValueError(f"단계 '{cur}'의 내보내기 경로에 순환이 있습니다")
+        seen.add(cur)
         out.append(by_id[cur])
         cur = by_id[cur].get("parent")
     return out[::-1]

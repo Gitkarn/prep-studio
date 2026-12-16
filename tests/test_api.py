@@ -163,3 +163,13 @@ def test_raw_preview_caps_line_length(client, write_csv):
 def test_version_endpoint(client):
     from prep_studio import __version__
     assert client.get("/api/version").json() == {"version": __version__}
+
+
+def test_pipeline_put_rejects_implicit_loader_id_collision(client, write_csv):
+    ds = mkds(client, write_csv("collision.csv", "a\n1\n"))
+    path = f"/api/datasets/{ds}/pipeline"
+    response = client.put(path, json={"steps": [{"id": "load-auto", "skill": "sort"}]})
+    assert response.status_code == 422
+    assert "중복" in response.json()["detail"][0]
+    assert client.get(path).json()["steps"] == []
+    assert client.put(path, json={"steps": [{"id": "load-auto", "skill": "load-delimited"}]}).status_code == 200

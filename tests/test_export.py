@@ -62,3 +62,10 @@ def test_export_name_cannot_escape_output_dir(ws, reg, cfg, mk, write_csv, bad):
     with pytest.raises(ValueError, match="이름"):
         export_step(ws, ds, out[-1].step_id, "parquet", None, bad)
     assert sorted(p.name for p in src.parent.iterdir()) == before
+
+
+def test_export_lineage_rejects_cycle():
+    from prep_studio.engine.export import lineage
+
+    with pytest.raises(ValueError, match="순환"):
+        lineage([{"step_id": "a", "parent": "b"}, {"step_id": "b", "parent": "a"}], "a")

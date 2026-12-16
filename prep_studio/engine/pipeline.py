@@ -64,6 +64,8 @@ def check_order(p: Pipeline, reg, source: Path | None = None) -> list[str]:
     if source is not None:
         p = with_default_load(p, source, reg)
         kinds = {s.id: reg.get(s.skill).kind for s in p.steps}
+    if len({s.id for s in p.steps}) != len(p.steps):
+        return ["단계 id가 중복되었습니다"]
     parents = resolve_parents(p.steps, errs)
     top: dict[str, tuple[int, int]] = {}  # id -> (경로의 최대 rank, 경로의 load 수)
     nkids: dict[str | None, int] = {}

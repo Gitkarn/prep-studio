@@ -209,8 +209,6 @@ def create_app(home: Path | None = None) -> FastAPI:
         ds = ds_or_404(id)
         pl = Pipeline(body.version, [Step(s.id, s.skill, s.params, s.enabled, s.parent) for s in body.steps])
         errs = check_order(pl, reg, Path(ds["source_path"]))
-        if len({s.id for s in pl.steps}) != len(pl.steps):
-            errs.append("단계 id가 중복되었습니다")
         if errs:
             raise HTTPException(422, errs)
         ws.save_pipeline(id, pl)
