@@ -29,9 +29,9 @@ def test_linear_pipeline_keeps_previous_cache_keys(ws, reg, cfg, write_csv, mk):
     ds = mk(src, [("addcol", {"name": "c"}), ("noop", {})])
     out = run_pipeline(ws, reg, ds, "sample", cfg)
     k0 = source_key(src)
-    k1 = step_key(k0, "load-delimited", 1, {}, "sample", ws.settings.sample_rows, reg.get("load-delimited").cache_extra({}))
-    k2 = step_key(k1, "addcol", 1, {"name": "c"}, "sample", None, [])
-    k3 = step_key(k2, "noop", 1, {}, "sample", None, [])
+    k1 = step_key(k0, "load-delimited", 1, {}, "sample", ws.settings.sample_rows, reg.get("load-delimited").cache_extra({}), skill_source=reg.get_with_identity("load-delimited")[1])
+    k2 = step_key(k1, "addcol", 1, {"name": "c"}, "sample", None, [], skill_source=reg.get_with_identity("addcol")[1])
+    k3 = step_key(k2, "noop", 1, {}, "sample", None, [], skill_source=reg.get_with_identity("noop")[1])
     assert [o.cache_key for o in out] == [k1, k2, k3]
     assert [o.parent for o in out] == [None, "load-auto", "s0"]
 

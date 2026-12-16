@@ -16,6 +16,9 @@ from .sqlutil import IN, qs
 from .workspace import Workspace, write_json
 
 
+CACHE_ENGINE_VERSION = 1  # 실행 방식이나 공용 헬퍼가 바뀌어 이전 캐시를 재사용할 수 없으면 올린다
+
+
 @dataclass
 class StepOutcome:
     step_id: str
@@ -49,8 +52,8 @@ def source_key(path: Path) -> str:
     return _sha("src", str(path), st.st_size, st.st_mtime_ns)
 
 
-def step_key(parent: str, skill_id: str, version: int, params: dict, mode: str, sample_rows: int | None, extra: list | None = None) -> str:
-    return _sha(parent, skill_id, version, params, mode, sample_rows, extra or [])
+def step_key(parent: str, skill_id: str, version: int, params: dict, mode: str, sample_rows: int | None, extra: list | None = None, *, skill_source: str) -> str:
+    return _sha(CACHE_ENGINE_VERSION, parent, skill_id, version, skill_source, params, mode, sample_rows, extra or [])
 
 
 def _describe(con, path: Path) -> list[tuple[str, str]]:
@@ -146,11 +149,12 @@ def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step) -> list[S
             continue
         t0 = time.time()
         try:
-            skill = reg.get(step.skill)
+            skill, skill_source = reg.get_with_identity(step.skill)
             # 무작위 샘플은 텍스트 단계에서 줄을 자르지 않고 로드 단계에서 뽑는다 (앞부분만 남으면 무작위가 아니다)
             rows_cap = None if sampled or (method == "random" and skill.kind == "text") else n_sample
             cap_key = f"random:{rows_cap}" if rows_cap and method == "random" else rows_cap  # 앞부분 샘플의 캐시 키는 예전과 같다
-            key = step_key(cur_key, skill.id, skill.version, step.params, mode, cap_key, skill.cache_extra(step.params))
+            key = step_key(cur_key, skill.id, skill.version, step.params, mode, cap_key, skill.cache_extra(step.params),
+                           skill_source=skill_source)
             out = ws.cache_dir / f"{key}{'.txt' if skill.kind == 'text' else '.parquet'}"
             meta = ws.cache_dir / f"{key}.json"
             cached = out.exists() and meta.exists()

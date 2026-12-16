@@ -93,3 +93,42 @@ def test_preview_columns_capped(tmp_path):
     duckdb.connect().execute(f"COPY (SELECT {cols}) TO '{pq}' (FORMAT parquet)")
     r = preview(pq, 0, 10, col_limit=200)
     assert len(r["columns"]) == 200 and r["total_columns"] == 3000 and r["total_rows"] == 1
+
+
+def test_cache_invalidates_for_skill_override_edit_and_engine_version(ws, cfg, mk, write_csv, monkeypatch, caplog):
+    import os
+    from pathlib import Path
+
+    from prep_studio.engine import runner
+    from prep_studio.skills.registry import Registry
+
+    builtins = Path(runner.__file__).resolve().parents[1] / "skills"
+    registry = Registry([builtins, ws.skills_dir])
+    ds = mk(write_csv("source.csv", "a\n1\n"), [("sort", {"by": [{"column": "a"}]})])
+    original = runner.run_pipeline(ws, registry, ds, "full", cfg)[-1]
+    override = ws.skills_dir / "sort.py"
+    code = (
+        "from prep_studio.skills.base import Skill\n"
+        "from prep_studio.engine.sqlutil import IN\n"
+        "class S(Skill):\n"
+        "    id = 'sort'; name = 'override'; category = 'test'; kind = 'table'; version = 1\n"
+        "    def sql(self, params, schema):\n"
+        "        return f'SELECT *, 2 AS marker FROM {IN}'\n"
+        "SKILL = S()\n"
+    )
+    override.write_text(code)
+    registry.reload()
+    custom = runner.run_pipeline(ws, registry, ds, "full", cfg)[-1]
+    assert custom.cache_key != original.cache_key and not custom.cached
+    assert runner.preview(custom.out_path, 0, 1)["rows"] == [[1, 2]]
+    assert "overrides" in caplog.text and str(override) in caplog.text
+    st = override.stat()
+    override.write_text(code.replace("2 AS marker", "3 AS marker"))
+    os.utime(override, ns=(st.st_atime_ns, st.st_mtime_ns))
+    registry.reload()
+    edited = runner.run_pipeline(ws, registry, ds, "full", cfg)[-1]
+    assert runner.preview(edited.out_path, 0, 1)["rows"] == [[1, 3]]
+    assert edited.cache_key != custom.cache_key and not edited.cached
+    monkeypatch.setattr(runner, "CACHE_ENGINE_VERSION", runner.CACHE_ENGINE_VERSION + 1)
+    versioned = runner.run_pipeline(ws, registry, ds, "full", cfg)[-1]
+    assert versioned.cache_key != edited.cache_key and not versioned.cached
