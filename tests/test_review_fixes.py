@@ -14,6 +14,18 @@ from skilltest import apply_table, run_skill
 REAL = Registry([Path(_pkg.__file__).parent])
 
 
+def test_cache_key_changes_with_duckdb_version(monkeypatch, ws, reg, cfg, mk, write_csv):
+    import duckdb
+
+    ds = mk(write_csv("d.csv", "a\n1\n"), [])
+    first = run_pipeline(ws, reg, ds, "sample", cfg)[0]
+    assert first.status == "ok"
+    monkeypatch.setattr(duckdb, "__version__", "different-version")
+    second = run_pipeline(ws, reg, ds, "sample", cfg)[0]
+    assert second.status == "ok" and not second.cached
+    assert first.cache_key != second.cache_key
+
+
 # I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)
 def test_enum_value_outside_options_is_rejected():
     schema = [("g", "VARCHAR"), ("v", "DOUBLE")]

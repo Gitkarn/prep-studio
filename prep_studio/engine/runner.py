@@ -10,6 +10,8 @@ from datetime import date, datetime, time as dtime
 from decimal import Decimal
 from pathlib import Path
 
+import duckdb
+
 from ..skills.base import RunCtx, SkillResult
 from .pipeline import check_order, resolve_parents, with_default_load
 from .resources import DuckConfig, connect
@@ -54,7 +56,7 @@ def source_key(path: Path) -> str:
 
 
 def step_key(parent: str, skill_id: str, version: int, params: dict, mode: str, sample_rows: int | None, extra: list | None = None, *, skill_source: str) -> str:
-    return _sha(CACHE_ENGINE_VERSION, parent, skill_id, version, skill_source, params, mode, sample_rows, extra or [])
+    return _sha(CACHE_ENGINE_VERSION, duckdb.__version__, parent, skill_id, version, skill_source, params, mode, sample_rows, extra or [])
 
 
 def _describe(con, path: Path) -> list[tuple[str, str]]:
@@ -195,7 +197,6 @@ def _jsonable(v):
 
 
 def preview(path: Path, offset: int, limit: int, col_offset: int = 0, col_limit: int = 200) -> dict:
-    import duckdb
     with duckdb.connect() as con:
         p = qs(str(path))
         cols = _describe(con, Path(path))
