@@ -114,27 +114,36 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
     method = ws.settings.sample_method if n_sample else "head"
     st = src.stat()  # 실행 당시 원본 서명: 내보내기 메타와 '원본이 바뀌었는지' 판단에 쓴다
     source = {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
+    pipeline = json.loads(user_pl.to_json())
+    sample_columns = {}
+    if mode == "full":
+        sample = ws.load_outcomes(dataset_id, "sample")
+        if sample.get("source") == source and sample.get("pipeline") == pipeline:
+            sample_columns = {s["step_id"]: s["columns"] for s in sample["steps"] if s.get("columns")}
     with (ws.cache_pins() if pin_cache_key is None else nullcontext(pin_cache_key)) as pin:
         con = connect(cfg)
         try:
-            outcomes = _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin)
+            outcomes = _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin, sample_columns)
         finally:
             con.close()
         saved = {"mode": mode, "sample_rows": n_sample, "sample_method": method, "finished_at": time.time(),
-                 "source": source, "pipeline": json.loads(user_pl.to_json()), "steps": [o.to_json() for o in outcomes]}
+                 "source": source, "pipeline": pipeline, "steps": [o.to_json() for o in outcomes]}
         ws.save_outcomes(dataset_id, saved)
         if record is not None:
             record.update(saved)
     return outcomes
 
 
-def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin_cache_key) -> list[StepOutcome]:
+def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin_cache_key, sample_columns) -> list[StepOutcome]:
     outcomes: list[StepOutcome] = []
     # 노드별 상태: id -> (결과 경로, 캐시 키, 실패 여부). 분기마다 독립이다.
     root = (src, source_key(src), False)
     state: dict[str, tuple] = {}
 
     def emit(o: StepOutcome):
+        previous = sample_columns.get(o.step_id)
+        if o.columns and previous is not None and [list(c) for c in o.columns] != previous:
+            o.warnings = [*o.warnings, "전체 실행의 컬럼 이름 또는 타입이 샘플 실행과 다릅니다."]
         outcomes.append(o)
         if on_step:
             on_step(o)

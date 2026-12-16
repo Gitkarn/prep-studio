@@ -198,15 +198,18 @@ class Workspace:
         write_json(self._dir(id) / "outcomes.json", outcomes)
         if outcomes.get("mode") == "full":
             write_json(self._dir(id) / "outcomes.full.json", outcomes)
+        elif outcomes.get("mode") == "sample":
+            # 전체 실행이 최신 결과를 덮어쓴 뒤에도 스키마 비교에 사용한다.
+            write_json(self._dir(id) / "outcomes.sample.json", outcomes)
 
     def load_outcomes(self, id: str, mode: str | None = None) -> dict:
-        """mode=None: 마지막 실행, mode="full": 마지막 전체 실행"""
+        """mode=None: 마지막 실행, 그 외에는 해당 모드의 마지막 실행."""
         empty = {"mode": None, "steps": []}
         d = self._dir(id)
-        f = d / ("outcomes.full.json" if mode == "full" else "outcomes.json")
+        f = d / (f"outcomes.{mode}.json" if mode in ("full", "sample") else "outcomes.json")
         if f.exists():
             return json.loads(f.read_text(encoding="utf-8"))
-        if mode == "full":  # 분리 저장 이전에 만든 데이터셋: 마지막 실행이 전체 실행이면 그것
+        if mode in ("full", "sample"):  # 분리 저장 이전에 만든 데이터셋
             last = self.load_outcomes(id)
-            return last if last.get("mode") == "full" else empty
+            return last if last.get("mode") == mode else empty
         return empty

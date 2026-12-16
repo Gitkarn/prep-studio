@@ -27,16 +27,23 @@ def _read(f: Path) -> dict:
     return json.loads(f.read_text(encoding="utf-8"))
 
 
+def _warning_count(job: dict) -> int:
+    if "warnings" in job:
+        return job["warnings"]
+    return sum(len(s.get("warnings", [])) for s in job.get("steps", []))
+
+
 def _worker(root: str, skill_dirs: list, job_id: str, dataset_id: str, mode: str, cfg: dict, export: bool) -> None:
     ws, reg = Workspace(Path(root)), Registry([Path(d) for d in skill_dirs])
     f = ws.jobs_dir / f"{job_id}.json"
     job = _read(f)
-    job.update(status="running", started_at=time.time())
+    job.update(status="running", started_at=time.time(), warnings=0)
     write_json(f, job)
 
     def on_step(o):
         job["steps"].append({"id": o.step_id, "status": o.status, "rows": o.rows, "seconds": round(o.seconds, 3),
                              "error": o.error, "warnings": o.warnings})
+        job["warnings"] += len(o.warnings)
         write_json(f, job)
 
     try:
@@ -109,16 +116,18 @@ class JobManager:
 
     def _new(self, kind: str, **fields) -> dict:
         j = {"id": uuid.uuid4().hex[:10], "kind": kind, "status": "queued", "steps": [], "children": [], "outputs": [],
-             "error": None, "created_at": time.time(), **fields}
+             "error": None, "warnings": 0, "created_at": time.time(), **fields}
         write_json(self._file(j["id"]), j)
         return j
 
     def get(self, job_id: str) -> dict:
         j = _read(self._file(job_id))
+        j["warnings"] = _warning_count(j)
         if j["kind"] == "batch":
             kids = [_read(self._file(c)) for c in j["children"]]
             counts = {s: sum(k["status"] == s for k in kids) for s in ("queued", "running", "done", "error", "cancelled")}
             j["counts"] = counts
+            j["warnings"] = sum(_warning_count(k) for k in kids)
             j["kids"] = [{k: kd.get(k) for k in ("id", "dataset_id", "status", "error", "outputs")} for kd in kids]  # 화면이 자식마다 따로 묻지 않게
             if j.get("status") != "cancelled":
                 if counts["queued"] or counts["running"]:

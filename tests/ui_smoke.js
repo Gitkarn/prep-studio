@@ -232,7 +232,7 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.click("#btn-mode");  // 전체 모드: 편집해도 자동 실행하지 않는다
     const c0 = page.locator('.card[data-step-id="s0"]');
     if (await c0.evaluate((c) => c.classList.contains("collapsed"))) await c0.locator(".collapse").click();
-    await c0.locator('.list-row input[type="checkbox"]').first().check(); await sleep(900);
+    await c0.locator('.list-row select[title="방향"]').selectOption("desc"); await sleep(900);
     assert(await page.locator('.card[data-step-id="s0"] .status-text').textContent() === "대기" && await page.locator('.card[data-step-id="s1"] .status-text').textContent() === "대기", "바뀐 단계와 뒤 단계는 '대기'");
     await page.click("#btn-export");
     assert(await page.locator("#export-cb-s0").isDisabled() && (await page.locator("dialog").textContent()).includes("다시 전체 실행"), "전체 실행 뒤 바뀐 단계는 내보내기 불가 + 안내");

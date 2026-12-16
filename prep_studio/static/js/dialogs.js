@@ -138,7 +138,9 @@ async function renderJobs() {
   for (const j of jobs) {
     const c = el("div", "job"); c.dataset.jobId = j.id;
     const live = ["queued", "running"].includes(j.status);
-    c.append(el("div", "", `${j.kind === "batch" ? "일괄" : "실행"} · ${STAT[j.status] || j.status}${j.mode ? ` (${j.mode === "full" ? "전체" : "샘플"})` : ""}`));
+    const title = el("div", "", `${j.kind === "batch" ? "일괄" : "실행"} · ${STAT[j.status] || j.status}${j.mode ? ` (${j.mode === "full" ? "전체" : "샘플"})` : ""}`);
+    if (j.warnings) title.append(" ", el("span", "chip", `⚠ ${j.warnings}`));
+    c.append(title);
     if (j.kind === "batch") {
       const n = (j.children || []).length, k = j.counts || {};
       const fin = (k.done || 0) + (k.error || 0) + (k.cancelled || 0);

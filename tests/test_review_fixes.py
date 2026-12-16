@@ -152,6 +152,36 @@ def test_delimited_io_error_is_not_retried_as_inference_failure(tmp_path, write_
     assert con.attempts == 1
 
 
+def test_full_schema_warnings_reach_steps_and_batch_counts(ws, cfg, mk, write_csv):
+    from prep_studio.engine.jobs import JobManager, _worker
+    from prep_studio.engine.workspace import write_json
+
+    src = write_csv("mixed.csv", "ident,weight\n" + "100,10\n" * 175_000 + "101,12kg\n")
+    ds = mk(src, [("sort", {"by": [{"column": "ident"}]})])
+    sample = run_pipeline(ws, REAL, ds, "sample", cfg, sample_rows=100)
+    assert all(o.columns == [("ident", "BIGINT"), ("weight", "BIGINT")] for o in sample)
+    for jid in ("child1", "child2"):
+        job_path = ws.jobs_dir / f"{jid}.json"
+        write_json(job_path, {"id": jid, "kind": "run", "mode": "full", "steps": [], "outputs": []})
+        _worker(str(ws.root), REAL.dirs, jid, ds, "full", asdict(cfg), False)
+        child = json.loads(job_path.read_text())
+        assert child["status"] == "done"
+        assert all(any("샘플" in w for w in step["warnings"]) for step in child["steps"])
+        assert child["warnings"] == 3
+    write_json(ws.jobs_dir / "batch.json", {"kind": "batch", "children": ["child1", "child2"], "status": "done"})
+    mgr = JobManager(ws, REAL)
+    try:
+        assert mgr.get("batch")["warnings"] == 6
+    finally:
+        mgr.shutdown()
+
+    pl = ws.load_pipeline(ds)
+    pl.steps[-1].enabled = False
+    ws.save_pipeline(ds, pl)
+    full = run_pipeline(ws, REAL, ds, "full", cfg)
+    assert all("샘플" not in w for o in full for w in o.warnings)
+
+
 # I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)
 def test_enum_value_outside_options_is_rejected():
     schema = [("g", "VARCHAR"), ("v", "DOUBLE")]
