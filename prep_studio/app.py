@@ -112,9 +112,6 @@ def create_app(home: Path | None = None) -> FastAPI:
             return None
         return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
-    def cache_keys(id: str) -> set[str]:
-        return {s["cache_key"] for m in (None, "full") for s in ws.load_outcomes(id, m)["steps"] if s.get("cache_key")}
-
     @app.get("/api/version")
     def version():
         return {"version": __version__}
@@ -180,12 +177,9 @@ def create_app(home: Path | None = None) -> FastAPI:
     def delete(id: str):
         ds = ds_or_404(id)
         # 다른 데이터셋이 같이 쓰지 않는 캐시와 업로드 사본을 함께 지운다
-        others = [d for d in ws.list_datasets() if d["id"] != id]
-        keys = cache_keys(id) - {k for d in others for k in cache_keys(d["id"])}
-        ws.delete_dataset(id)
-        for f in ws.cache_dir.iterdir():
-            if f.name.split(".")[0] in keys:
-                f.unlink(missing_ok=True)
+        ws.delete_dataset(id, clear_cache=True)
+        with ws.cache_lock():
+            others = ws.list_datasets()
         src = Path(ds["source_path"])
         if src.parent.parent == ws.uploads_dir and not any(d["source_path"] == ds["source_path"] for d in others):
             shutil.rmtree(src.parent, ignore_errors=True)
@@ -357,19 +351,18 @@ def create_app(home: Path | None = None) -> FastAPI:
 
     @app.get("/api/cache")
     def cache():
-        files = list(ws.cache_dir.iterdir())
-        return {"size_bytes": sum(f.stat().st_size for f in files if f.is_file()), "files": len(files)}
+        size = files = 0
+        for path in ws.cache_dir.iterdir():
+            try:
+                size += path.stat().st_size
+                files += 1
+            except FileNotFoundError:  # 실행 중인 작업이 임시 파일을 게시했을 수 있다
+                continue
+        return {"size_bytes": size, "files": files}
 
     @app.delete("/api/cache")
     def clear_cache(dataset_id: str | None = None):
-        if dataset_id:
-            keys = cache_keys(dataset_id)
-            targets = [f for f in ws.cache_dir.iterdir() if f.name.split(".")[0] in keys]
-        else:
-            targets = list(ws.cache_dir.iterdir())
-        for f in targets:
-            f.unlink(missing_ok=True)
-        return {"deleted": len(targets), **cache()}
+        return {"deleted": ws.clear_cache(dataset_id), **cache()}
 
     if (HERE / "static").is_dir():
         app.mount("/", StaticFiles(directory=HERE / "static", html=True), name="static")

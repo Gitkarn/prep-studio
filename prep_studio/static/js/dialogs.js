@@ -283,7 +283,7 @@ async function openSettings() {
     const row = el("div", "row"); row.append(save);
     const a = el("div", "actions");
     const clear = async (path) => { try { const r = await del(path); info.textContent = `캐시: ${fmtBytes(r.size_bytes)} (${r.files}개 파일) — ${r.deleted}개 삭제`; } catch (e) { X.toast(e.message); } };
-    a.append(btn("이 데이터셋 캐시 삭제", () => X.S.active && clear(`/cache?dataset_id=${X.S.active}`)), btn("캐시 모두 삭제", async () => { if (await confirmBox("모든 단계 캐시를 삭제할까요? 다음 실행에서 다시 계산합니다.", "삭제")) clear("/cache"); }), btn("닫기", close));
+    a.append(btn("이 데이터셋 캐시 삭제", () => X.S.active && clear(`/cache?dataset_id=${X.S.active}`)), btn("전체 캐시 정리", async () => { if (await confirmBox("공유 중이거나 실행에 사용 중인 캐시를 제외하고 삭제할까요?", "삭제")) clear("/cache"); }), btn("닫기", close));
     d.append(grid, row, info, a);
   });
 }

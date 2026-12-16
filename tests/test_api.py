@@ -203,3 +203,48 @@ def test_export_checks_current_source_and_selected_lineage(client, write_csv, ch
     assert response.status_code == (200 if changed == "other_branch" else 400), response.text
     if changed != "other_branch":
         assert "전체 실행" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("global_clear", [False, True])
+def test_cache_clear_preserves_shared_keys(client, write_csv, global_clear):
+    src = write_csv("shared.csv", "a\n1\n")
+    first = mkds(client, src, [("sort", {"by": [{"column": "a"}]})])
+    second = mkds(client, src)
+    for ds in (first, second):
+        run = client.post(f"/api/datasets/{ds}/run", json={"mode": "full"}).json()
+        assert wait_job(client, run["job_id"])["status"] == "done"
+    steps = client.get(f"/api/datasets/{first}").json()["outcomes"]["steps"]
+    params = {} if global_clear else {"dataset_id": first}
+    response = client.delete("/api/cache", params=params)
+    assert response.status_code == 200 and response.json()["deleted"] == 2
+    assert Path(steps[0]["out_path"]).exists() and not Path(steps[1]["out_path"]).exists()
+    assert client.post(f"/api/datasets/{second}/export", json={"step_id": "load-auto"}).status_code == 200
+
+
+def test_cache_clear_protects_running_jobs_before_outcomes_exist(client, write_csv):
+    ws = client.app.state.ws
+    (ws.skills_dir / "slow.py").write_text(
+        "import time\nfrom prep_studio.skills.base import Skill\n"
+        "class S(Skill):\n"
+        "    id = 'slow'; name = 'slow'; category = 'test'; kind = 'table'; version = 1\n"
+        "    def sql(self, params, schema):\n        time.sleep(60)\n"
+        "SKILL = S()\n"
+    )
+    client.post("/api/skills/reload")
+    ds = mkds(client, write_csv("active.csv", "a\n1\n"), [("slow", {})])
+    job_id = client.post(f"/api/datasets/{ds}/run", json={"mode": "full"}).json()["job_id"]
+    try:
+        deadline = time.monotonic() + 10
+        while not client.get(f"/api/jobs/{job_id}").json()["steps"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert not ws.load_outcomes(ds)["steps"]
+        parent = next(ws.cache_dir.glob("*.parquet"))
+        orphan = ws.cache_dir / "orphan.json"
+        orphan.touch()
+        response = client.delete("/api/cache")
+        assert response.status_code == 200 and response.json()["deleted"] == 1
+        assert parent.exists() and parent.with_suffix(".json").exists() and not orphan.exists()
+    finally:
+        client.post(f"/api/jobs/{job_id}/cancel")
+    assert client.delete("/api/cache").json()["files"] == 0

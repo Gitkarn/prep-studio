@@ -1,9 +1,12 @@
+import fcntl
 import json
 import re
 import os
 import shutil
 import time
 import uuid
+from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -63,6 +66,74 @@ class Workspace:
         write_json(self.root / "settings.json", asdict(self.settings))
         return self.settings
 
+    @contextmanager
+    def cache_lock(self):
+        directory = os.open(self.cache_dir, os.O_RDONLY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(directory)
+
+    @contextmanager
+    def cache_pins(self):
+        # Track keys before touching their files. A killed worker releases the lock automatically.
+        path = self.tmp_dir / f"cache-pins-{uuid.uuid4().hex}"
+        with self.cache_lock():
+            pins = path.open("w", encoding="ascii")
+            fcntl.flock(pins, fcntl.LOCK_EX)
+        with pins:
+
+            def pin(key):
+                with self.cache_lock():
+                    pins.write(key + "\n")
+                    pins.flush()
+
+            try:
+                yield pin
+            finally:
+                with self.cache_lock():
+                    path.unlink(missing_ok=True)
+
+    def _active_cache_keys(self) -> set[str]:
+        keys = set()
+        for path in self.tmp_dir.glob("cache-pins-*"):
+            with path.open(encoding="ascii") as pins:
+                try:
+                    fcntl.flock(pins, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    keys.update(pins.read().splitlines())
+                else:
+                    path.unlink()
+        return keys
+
+    def _dataset_cache_keys(self, id: str) -> set[str]:
+        return {s["cache_key"] for mode in (None, "full")
+                for s in self.load_outcomes(id, mode)["steps"] if s.get("cache_key")}
+
+    def _clear_cache(self, dataset_id: str | None) -> int:
+        # The caller holds cache_lock from the owner snapshot through deletion.
+        protected = self._active_cache_keys()
+        owners = Counter(key for ds in self.list_datasets() if ds["id"] != dataset_id
+                         for key in self._dataset_cache_keys(ds["id"]))
+        if dataset_id is None:
+            protected.update(key for key, count in owners.items() if count > 1)
+            candidates = None
+        else:
+            protected.update(owners)
+            candidates = self._dataset_cache_keys(dataset_id)
+        deleted = 0
+        for path in self.cache_dir.iterdir():
+            key = path.name.split(".")[0]
+            if key not in protected and (candidates is None or key in candidates):
+                path.unlink(missing_ok=True)
+                deleted += 1
+        return deleted
+
+    def clear_cache(self, dataset_id: str | None = None) -> int:
+        with self.cache_lock():
+            return self._clear_cache(dataset_id)
+
     # datasets
     def _dir(self, id: str) -> Path:
         d = self.root / "datasets" / id
@@ -97,8 +168,11 @@ class Workspace:
     def is_linked(self, id: str) -> bool:
         return Path(self.get_dataset(id)["source_path"]).exists()
 
-    def delete_dataset(self, id: str) -> None:
-        shutil.rmtree(self._dir(id))
+    def delete_dataset(self, id: str, *, clear_cache: bool = False) -> None:
+        with self.cache_lock():
+            if clear_cache:
+                self._clear_cache(id)
+            shutil.rmtree(self._dir(id))
 
     # pipeline / outcomes
     def save_pipeline(self, id: str, p: Pipeline) -> None:

@@ -40,23 +40,24 @@ def _worker(root: str, skill_dirs: list, job_id: str, dataset_id: str, mode: str
         write_json(f, job)
 
     try:
-        outcomes = run_pipeline(ws, reg, dataset_id, mode, DuckConfig(**cfg), on_step=on_step)
-        bad = [o for o in outcomes if o.status == "error"]
-        if export:
-            # 갈래마다 끝 단계(리프)를 내보낸다. 선형이면 마지막 단계 하나. 실패한 갈래가 있어도 성공한 갈래는 저장한다
-            parents = {o.parent for o in outcomes}
-            leaves = [o for o in outcomes if o.step_id not in parents]
-            stem = Path(ws.get_dataset(dataset_id)["source_path"]).stem
-            for o in leaves:
-                if o.status in ("ok", "disabled") and o.out_path and o.out_path.suffix == ".parquet":
-                    name = f"{stem}.{o.step_id}" if len(leaves) > 1 else None
-                    job["outputs"].append(export_step(ws, dataset_id, o.step_id, "parquet", None, name, unique=True)["data_path"])
-        if bad:
-            more = f" (그 외 {len(bad) - 1}개 단계 실패)" if len(bad) > 1 else ""
-            saved = f" — 성공한 분기 {len(job['outputs'])}개는 저장했습니다" if job["outputs"] else ""
-            job.update(status="error", error=f"{bad[0].step_id}: {bad[0].error}{more}{saved}")
-        else:
-            job["status"] = "done"
+        with ws.cache_pins() as pin:
+            outcomes = run_pipeline(ws, reg, dataset_id, mode, DuckConfig(**cfg), on_step=on_step, pin_cache_key=pin)
+            bad = [o for o in outcomes if o.status == "error"]
+            if export:
+                # 갈래마다 끝 단계(리프)를 내보낸다. 선형이면 마지막 단계 하나. 실패한 갈래가 있어도 성공한 갈래는 저장한다
+                parents = {o.parent for o in outcomes}
+                leaves = [o for o in outcomes if o.step_id not in parents]
+                stem = Path(ws.get_dataset(dataset_id)["source_path"]).stem
+                for o in leaves:
+                    if o.status in ("ok", "disabled") and o.out_path and o.out_path.suffix == ".parquet":
+                        name = f"{stem}.{o.step_id}" if len(leaves) > 1 else None
+                        job["outputs"].append(export_step(ws, dataset_id, o.step_id, "parquet", None, name, unique=True)["data_path"])
+            if bad:
+                more = f" (그 외 {len(bad) - 1}개 단계 실패)" if len(bad) > 1 else ""
+                saved = f" — 성공한 분기 {len(job['outputs'])}개는 저장했습니다" if job["outputs"] else ""
+                job.update(status="error", error=f"{bad[0].step_id}: {bad[0].error}{more}{saved}")
+            else:
+                job["status"] = "done"
     except Exception as e:
         job.update(status="error", error=f"{type(e).__name__}: {e}")
     job["finished_at"] = time.time()

@@ -4,6 +4,7 @@ import math
 import os
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime
 from decimal import Decimal
@@ -93,7 +94,7 @@ def _execute_step(ws, skill, step, cur: Path, out: Path, sample_rows, con, sampl
 
 
 def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig, *,
-                 on_step=None, sample_rows: int | None = None) -> list[StepOutcome]:
+                 on_step=None, sample_rows: int | None = None, pin_cache_key=None) -> list[StepOutcome]:
     ds = ws.get_dataset(dataset_id)
     src = Path(ds["source_path"])
     if not src.exists():
@@ -107,19 +108,20 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
     method = ws.settings.sample_method if n_sample else "head"
     st = src.stat()  # 실행 당시 원본 서명: 내보내기 메타와 '원본이 바뀌었는지' 판단에 쓴다
     source = {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
-    con = connect(cfg)
-    try:
-        outcomes = _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step)
-    finally:
-        con.close()
-    ws.save_outcomes(dataset_id, {"mode": mode, "sample_rows": n_sample, "sample_method": method, "finished_at": time.time(),
-                                  "source": source,
-                                  "pipeline": json.loads(user_pl.to_json()),  # 내보내기 메타는 실행 당시 파이프라인을 기록한다
-                                  "steps": [o.to_json() for o in outcomes]})
+    with (ws.cache_pins() if pin_cache_key is None else nullcontext(pin_cache_key)) as pin:
+        con = connect(cfg)
+        try:
+            outcomes = _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin)
+        finally:
+            con.close()
+        ws.save_outcomes(dataset_id, {"mode": mode, "sample_rows": n_sample, "sample_method": method, "finished_at": time.time(),
+                                      "source": source,
+                                      "pipeline": json.loads(user_pl.to_json()),  # 내보내기 메타는 실행 당시 파이프라인을 기록한다
+                                      "steps": [o.to_json() for o in outcomes]})
     return outcomes
 
 
-def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step) -> list[StepOutcome]:
+def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin_cache_key) -> list[StepOutcome]:
     outcomes: list[StepOutcome] = []
     # 노드별 상태: id -> (결과 경로, 캐시 키, 실패 여부, 샘플링이 이미 적용됐는지). 분기마다 독립이다.
     root = (src, source_key(src), False, False)
@@ -155,6 +157,7 @@ def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step) -> list[S
             cap_key = f"random:{rows_cap}" if rows_cap and method == "random" else rows_cap  # 앞부분 샘플의 캐시 키는 예전과 같다
             key = step_key(cur_key, skill.id, skill.version, step.params, mode, cap_key, skill.cache_extra(step.params),
                            skill_source=skill_source)
+            pin_cache_key(key)
             out = ws.cache_dir / f"{key}{'.txt' if skill.kind == 'text' else '.parquet'}"
             meta = ws.cache_dir / f"{key}.json"
             cached = out.exists() and meta.exists()
