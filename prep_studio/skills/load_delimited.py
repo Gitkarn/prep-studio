@@ -33,22 +33,35 @@ class S(Skill):
         check_nonempty(ctx.in_path)
         res = SkillResult()
 
-        def go(all_varchar: bool):
+        def query(all_varchar: bool, sniff_rows: int | None = None):
             opts = f"header={bool(params.get('header', True))}, all_varchar={all_varchar}"
             if params.get("delimiter", "auto") != "auto":
                 opts += f", delim={qs(params['delimiter'])}"
-            ctx.con.execute(f"COPY ({sample_sql(f'SELECT * FROM read_csv({qs(str(ctx.in_path))}, {opts})', ctx)}) "
-                            f"TO {qs(str(ctx.out_path))} (FORMAT parquet)")
+            if sniff_rows is not None:
+                opts += f", sample_size={sniff_rows}"
+            return f"SELECT * FROM read_csv({qs(str(ctx.in_path))}, {opts})"
+
+        def go(sql):
+            ctx.con.execute(f"COPY ({sample_sql(sql, ctx)}) TO {qs(str(ctx.out_path))} (FORMAT parquet)")
 
         self._warn_skipped_lines(ctx, params, res)
         if not params.get("infer_types", True):
-            go(True)
+            go(query(True))
             return res
+        initial = query(False)
         try:
-            go(False)
-        except duckdb.Error:  # 앞쪽 행으로 추론한 타입이 뒤쪽 행(예: 단위 붙은 값)과 충돌
-            go(True)
-            res.warnings.append("타입 추론에 실패해 모든 컬럼을 문자열로 읽었습니다. 필요하면 단위 제거·타입 변환 스킬을 쓰세요.")
+            go(initial)
+        except duckdb.ConversionException:
+            before = {r[0]: r[1] for r in ctx.con.execute(f"DESCRIBE {initial}").fetchall()}
+            retry = query(False, ctx.sample_rows if ctx.sample_rows is not None else -1)
+            try:
+                go(retry)
+            except duckdb.ConversionException:
+                go(query(True))
+            after = ctx.con.execute(f"DESCRIBE SELECT * FROM read_parquet({qs(str(ctx.out_path))})").fetchall()
+            promoted = [r[0] for r in after if r[1] == "VARCHAR" and before.get(r[0]) != "VARCHAR"]
+            if promoted:
+                res.warnings.append(f"타입 추론을 다시 실행해 문자열로 읽은 컬럼: {', '.join(promoted)}")
         return res
 
 

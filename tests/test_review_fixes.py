@@ -122,6 +122,36 @@ def test_append_preview_caps_combined_secondary_inputs(method, ws, cfg, mk, writ
     assert full.status == "ok" and full.rows == 7 and not full.warnings
 
 
+def test_delimited_retry_preserves_unaffected_numeric_columns(ws, cfg, mk, write_csv):
+    src = write_csv("mixed.csv", "ident,weight\n" + "100,10\n" * 175_000 + "101,12kg\n")
+    ds = mk(src, [])
+    load = run_pipeline(ws, REAL, ds, "full", cfg)[0]
+    assert load.status == "ok"
+    assert load.columns == [("ident", "BIGINT"), ("weight", "VARCHAR")]
+    assert any("weight" in w for w in load.warnings)
+    assert all("ident" not in w for w in load.warnings)
+
+
+def test_delimited_io_error_is_not_retried_as_inference_failure(tmp_path, write_csv):
+    import duckdb
+
+    from prep_studio.skills.base import RunCtx
+
+    class FailedCopy:
+        attempts = 0
+
+        def execute(self, sql):
+            assert sql.startswith("COPY ")
+            self.attempts += 1
+            raise duckdb.IOException("disk failure")
+
+    con = FailedCopy()
+    ctx = RunCtx(write_csv("d.csv", "1\n"), tmp_path / "out.parquet", None, con, tmp_path)
+    with pytest.raises(duckdb.IOException, match="disk failure"):
+        REAL.get("load-delimited").run({"header": False}, ctx)
+    assert con.attempts == 1
+
+
 # I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)
 def test_enum_value_outside_options_is_rejected():
     schema = [("g", "VARCHAR"), ("v", "DOUBLE")]
