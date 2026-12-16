@@ -96,7 +96,8 @@ def _execute_step(ws, skill, step, cur: Path, out: Path, sample_rows, con, sampl
 
 
 def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig, *,
-                 on_step=None, sample_rows: int | None = None, pin_cache_key=None) -> list[StepOutcome]:
+                 on_step=None, sample_rows: int | None = None, pin_cache_key=None,
+                 record: dict | None = None) -> list[StepOutcome]:
     ds = ws.get_dataset(dataset_id)
     src = Path(ds["source_path"])
     if not src.exists():
@@ -116,10 +117,11 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
             outcomes = _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin)
         finally:
             con.close()
-        ws.save_outcomes(dataset_id, {"mode": mode, "sample_rows": n_sample, "sample_method": method, "finished_at": time.time(),
-                                      "source": source,
-                                      "pipeline": json.loads(user_pl.to_json()),  # 내보내기 메타는 실행 당시 파이프라인을 기록한다
-                                      "steps": [o.to_json() for o in outcomes]})
+        saved = {"mode": mode, "sample_rows": n_sample, "sample_method": method, "finished_at": time.time(),
+                 "source": source, "pipeline": json.loads(user_pl.to_json()), "steps": [o.to_json() for o in outcomes]}
+        ws.save_outcomes(dataset_id, saved)
+        if record is not None:
+            record.update(saved)
     return outcomes
 
 

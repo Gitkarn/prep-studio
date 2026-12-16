@@ -79,10 +79,11 @@ def _check_fresh(ws, dataset_id, src, res, step_id, registry, expected_finished_
 
 def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Path | None, name: str | None,
                 overwrite: bool = False, *, unique: bool = False, registry=None,
-                expected_finished_at: float | None = None) -> dict:
+                expected_finished_at: float | None = None, res: dict | None = None) -> dict:
     ds = ws.get_dataset(dataset_id)
-    src = Path(ds["source_path"])
-    res = ws.load_outcomes(dataset_id, "full")
+    src = Path(ds["source_path"] if res is None else res["source"]["path"])
+    if res is None:
+        res = ws.load_outcomes(dataset_id, "full")
     if res.get("mode") != "full":
         raise ValueError("전체 실행 결과가 없습니다. 먼저 '전체 실행'을 하세요 (샘플 결과는 내보낼 수 없습니다)")
     if registry is not None:

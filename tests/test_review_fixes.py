@@ -1,6 +1,7 @@
 """최종 리뷰에서 나온 결함의 회귀 테스트."""
 import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,41 @@ def test_startup_sweep_keeps_latest_full_and_pinned_artifacts(ws, reg, cfg, mk, 
             assert staged.exists()
         finally:
             mgr.shutdown()
+
+
+def test_batch_exports_every_leaf_from_its_own_run(monkeypatch, ws, reg, cfg, mk, write_csv):
+    from prep_studio.engine import jobs
+    from prep_studio.engine.workspace import write_json
+
+    src = write_csv("original.csv", "a\n1\n")
+    ds = mk(src, [])
+    pl = Pipeline(steps=[Step("load", "load-delimited"), Step("left", "addcol", {"name": "left"}, parent="load"),
+                         Step("right", "addcol", {"name": "right"}, parent="load")])
+    ws.save_pipeline(ds, pl)
+    exported = []
+
+    def interleave(*args, **kwargs):
+        out = export_step(*args, **kwargs)
+        exported.append(json.loads(Path(out["meta_path"]).read_text(encoding="utf-8")))
+        if len(exported) == 1:
+            ws.relink(ds, write_csv("replacement.csv", "a\n2\n"))
+            pl.steps[-1].params["name"] = "replacement"
+            run_pipeline_after_edit()
+        return out
+
+    def run_pipeline_after_edit():
+        ws.save_pipeline(ds, pl)
+        assert run_pipeline(ws, reg, ds, "full", cfg)[-1].status == "ok"
+
+    monkeypatch.setattr(jobs, "export_step", interleave)
+    job = ws.jobs_dir / "test.json"
+    write_json(job, {"steps": [], "outputs": []})
+    jobs._worker(str(ws.root), reg.dirs, "test", ds, "full", asdict(cfg), True)
+    assert json.loads(job.read_text())["status"] == "done"
+    assert [m["step_id"] for m in exported] == ["left", "right"]
+    assert {m["source"]["path"] for m in exported} == {str(src)}
+    assert {m["pipeline"]["steps"][-1]["params"]["name"] for m in exported} == {"right"}
+    assert len({m["executed_at"] for m in exported}) == 1
 
 
 # I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)
