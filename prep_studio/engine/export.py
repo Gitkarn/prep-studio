@@ -70,7 +70,7 @@ def _check_fresh(ws, dataset_id, src, res, step_id, registry, expected_finished_
         after = _pipeline_lineage(current, src, registry, step_id)
     except (OSError, KeyError) as e:
         raise ValueError(stale) from e
-    source = {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    source = {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
     recorded = lineage(res["steps"], step_id) if any(s["step_id"] == step_id for s in res["steps"]) else []
     if (res.get("source") != source or current.version != previous.version or not after or before != after
             or [s["step_id"] for s in after] != [s["step_id"] for s in recorded]):
@@ -102,7 +102,7 @@ def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Pat
     source = res.get("source")  # 실행 당시 원본 (내보내는 지금 원본이 바뀌었거나 없어도 실제로 쓴 데이터를 기록)
     if not source:  # 실행 때 서명을 남기지 않던 예전 결과
         st = src.stat() if src.exists() else None
-        source = {"path": str(src), "size": st and st.st_size, "mtime_ns": st and st.st_mtime_ns}
+        source = {"path": str(src), "size": st and st.st_size, "mtime_ns": st and st.st_mtime_ns, "ctime_ns": st and st.st_ctime_ns}
     out_dir.mkdir(parents=True, exist_ok=True)
     data = out_dir / f"{name or src.stem}.prep.{fmt}"
     info = {

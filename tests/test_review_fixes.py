@@ -1,5 +1,6 @@
 """최종 리뷰에서 나온 결함의 회귀 테스트."""
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,23 @@ def test_cache_key_changes_with_duckdb_version(monkeypatch, ws, reg, cfg, mk, wr
     second = run_pipeline(ws, reg, ds, "sample", cfg)[0]
     assert second.status == "ok" and not second.cached
     assert first.cache_key != second.cache_key
+
+
+def test_preserved_mtime_rewrite_invalidates_cache_and_export(ws, reg, cfg, mk, write_csv):
+    from prep_studio.skills._util import file_sigs
+
+    src = write_csv("d.csv", "a\n1\n")
+    ds = mk(src, [])
+    first = run_pipeline(ws, reg, ds, "full", cfg)[0]
+    st = src.stat()
+    sigs = file_sigs([str(src)])
+    src.write_text("a\n2\n", encoding="utf-8")
+    os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns))
+    with pytest.raises(ValueError, match="다시 전체 실행"):
+        export_step(ws, ds, first.step_id, "parquet", None, None, registry=reg)
+    assert file_sigs([str(src)]) != sigs
+    second = run_pipeline(ws, reg, ds, "full", cfg)[0]
+    assert second.status == "ok" and not second.cached
 
 
 # I1: enum 값은 options 안에 있어야 한다 (SQL에 그대로 들어가는 파라미터 차단)

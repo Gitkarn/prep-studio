@@ -227,7 +227,7 @@ const sigOf = (s) => stableStr([s.skill, s.params || {}, s.enabled !== false, s.
 export function staleIds(full, outcomes, kindOf, sourcePath, sourceSig) {
   const out = new Set(), done = new Set((outcomes?.steps || []).map((o) => o.step_id));
   const ran = outcomes?.pipeline ? new Map(expand(outcomes.pipeline.steps || [], kindOf, sourcePath).map((s) => [s.id, sigOf(s)])) : null;
-  const src = outcomes?.source, srcChanged = !!(src && sourceSig && (src.size !== sourceSig.size || src.mtime_ns !== sourceSig.mtime_ns));
+  const src = outcomes?.source, srcChanged = !!(src && sourceSig && (src.size !== sourceSig.size || src.mtime_ns !== sourceSig.mtime_ns || src.ctime_ns !== sourceSig.ctime_ns));
   for (const s of full) {
     if (srcChanged || !done.has(s.id) || (ran && ran.get(s.id) !== sigOf(s)) || (s.parent && out.has(s.parent))) out.add(s.id);
   }

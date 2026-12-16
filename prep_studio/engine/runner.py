@@ -52,7 +52,7 @@ def _sha(*parts) -> str:
 
 def source_key(path: Path) -> str:
     st = Path(path).stat()
-    return _sha("src", str(path), st.st_size, st.st_mtime_ns)
+    return _sha("src", str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def step_key(parent: str, skill_id: str, version: int, params: dict, mode: str, sample_rows: int | None, extra: list | None = None, *, skill_source: str) -> str:
@@ -109,7 +109,7 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
     n_sample = (sample_rows or ws.settings.sample_rows) if mode == "sample" else None
     method = ws.settings.sample_method if n_sample else "head"
     st = src.stat()  # 실행 당시 원본 서명: 내보내기 메타와 '원본이 바뀌었는지' 판단에 쓴다
-    source = {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    source = {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
     with (ws.cache_pins() if pin_cache_key is None else nullcontext(pin_cache_key)) as pin:
         con = connect(cfg)
         try:

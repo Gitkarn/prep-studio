@@ -217,4 +217,5 @@ test("staleIds: 바뀐 단계와 그 뒤 단계, 결과 없는 단계, 원본 �
   const reused = structuredClone(steps); reused[2].skill = "sort";  // 같은 id, 다른 스킬
   assert.deepEqual([...staleIds(cur(reused), ran, kindOf, "d.csv", sig)], ["s2"]);
   assert.equal(staleIds(cur(steps), ran, kindOf, "d.csv", { size: 6, mtime_ns: 9 }).size, 4);
+  assert.equal(staleIds(cur(steps), ran, kindOf, "d.csv", { ...sig, ctime_ns: 10 }).size, 4);
 });

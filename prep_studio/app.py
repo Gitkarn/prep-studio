@@ -110,7 +110,7 @@ def create_app(home: Path | None = None) -> FastAPI:
             st = path.stat()
         except OSError:
             return None
-        return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+        return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
 
     @app.get("/api/version")
     def version():

@@ -64,7 +64,7 @@ def file_sigs(patterns: list[str]) -> list:
     for pat in patterns:
         for f in sorted(glob.glob(pat)):
             st = Path(f).stat()
-            out.append([f, st.st_size, st.st_mtime_ns])
+            out.append([f, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
     return out
 
 
