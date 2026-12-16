@@ -2,6 +2,7 @@ import os
 import threading
 
 import duckdb
+import pytest
 
 from prep_studio.engine.pipeline import Pipeline, Step, check_order, with_default_load
 from prep_studio.engine.runner import preview, run_pipeline, source_key
@@ -132,3 +133,21 @@ def test_cache_invalidates_for_skill_override_edit_and_engine_version(ws, cfg, m
     monkeypatch.setattr(runner, "CACHE_ENGINE_VERSION", runner.CACHE_ENGINE_VERSION + 1)
     versioned = runner.run_pipeline(ws, registry, ds, "full", cfg)[-1]
     assert versioned.cache_key != edited.cache_key and not versioned.cached
+
+
+@pytest.mark.parametrize("text_skill", ["decode-text", "fix-delimiters"])
+def test_head_sample_with_text_step_keeps_multiline_csv_record(ws, cfg, mk, write_csv, text_skill):
+    from pathlib import Path
+
+    from prep_studio.skills import load_delimited
+    from prep_studio.skills.registry import Registry
+
+    registry = Registry([Path(load_delimited.__file__).parent])
+    src = write_csv("multiline.csv", 'id,message\n1,"first\nsecond\nthird"\n2,last\n')
+    ds = mk(src, [(text_skill, {}), ("load-delimited", {"delimiter": ","})])
+    full = run_pipeline(ws, registry, ds, "full", cfg)
+    assert full[-1].status == "ok" and full[-1].rows == 2
+    sampled = run_pipeline(ws, registry, ds, "sample", cfg, sample_rows=1)
+    assert sampled[-1].status == "ok", sampled[-1].error
+    assert sampled[-1].rows == 1
+    assert preview(sampled[-1].out_path, 0, 1)["rows"] == [[1, "first\nsecond\nthird"]]

@@ -123,8 +123,8 @@ def run_pipeline(ws: Workspace, reg, dataset_id: str, mode: str, cfg: DuckConfig
 
 def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin_cache_key) -> list[StepOutcome]:
     outcomes: list[StepOutcome] = []
-    # 노드별 상태: id -> (결과 경로, 캐시 키, 실패 여부, 샘플링이 이미 적용됐는지). 분기마다 독립이다.
-    root = (src, source_key(src), False, False)
+    # 노드별 상태: id -> (결과 경로, 캐시 키, 실패 여부). 분기마다 독립이다.
+    root = (src, source_key(src), False)
     state: dict[str, tuple] = {}
 
     def emit(o: StepOutcome):
@@ -133,28 +133,28 @@ def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin_cache
             on_step(o)
 
     for step, par in zip(pl.steps, resolve_parents(pl.steps)):
-        cur, cur_key, failed, sampled = state[par] if par else root
+        cur, cur_key, failed = state[par] if par else root
         if failed:
-            state[step.id] = (cur, cur_key, True, sampled)
+            state[step.id] = (cur, cur_key, True)
             emit(StepOutcome(step.id, "blocked", parent=par))
             continue
         if not step.enabled and reg.get(step.skill).kind == "load":
-            state[step.id] = (cur, cur_key, True, sampled)  # 로드를 끄면 이 분기의 이후 단계가 원본 텍스트를 표로 읽게 된다
+            state[step.id] = (cur, cur_key, True)  # 로드를 끄면 이 분기의 이후 단계가 원본 텍스트를 표로 읽게 된다
             emit(StepOutcome(step.id, "error", error="로드 단계는 끌 수 없습니다 (삭제하거나 다른 로드 스킬로 바꾸세요)", skill=step.skill, parent=par))
             continue
         if not step.enabled:
             o = StepOutcome(step.id, "disabled", cur_key, cur, parent=par)
             if cur.suffix == ".parquet":
                 o.rows, o.columns = _count(con, cur), _describe(con, cur)
-            state[step.id] = (cur, cur_key, False, sampled)
+            state[step.id] = (cur, cur_key, False)
             emit(o)
             continue
         t0 = time.time()
         try:
             skill, skill_source = reg.get_with_identity(step.skill)
-            # 무작위 샘플은 텍스트 단계에서 줄을 자르지 않고 로드 단계에서 뽑는다 (앞부분만 남으면 무작위가 아니다)
-            rows_cap = None if sampled or (method == "random" and skill.kind == "text") else n_sample
-            cap_key = f"random:{rows_cap}" if rows_cap and method == "random" else rows_cap  # 앞부분 샘플의 캐시 키는 예전과 같다
+            # 여러 줄에 걸친 레코드를 보존하도록 로더에서 파싱한 행을 샘플링한다.
+            rows_cap = n_sample if skill.kind == "load" else None
+            cap_key = f"random:{rows_cap}" if rows_cap and method == "random" else rows_cap
             key = step_key(cur_key, skill.id, skill.version, step.params, mode, cap_key, skill.cache_extra(step.params),
                            skill_source=skill_source)
             pin_cache_key(key)
@@ -174,10 +174,10 @@ def _run_steps(ws, reg, pl, src, mode, n_sample, method, con, on_step, pin_cache
                 if not o.columns:
                     raise ValueError("결과에 컬럼이 없습니다 (빈 파일이거나 모든 컬럼이 제거됨)")
             o.seconds = time.time() - t0
-            state[step.id] = (out, key, False, sampled or rows_cap is not None)
+            state[step.id] = (out, key, False)
             emit(o)
         except Exception as e:  # 한 단계의 실패가 서버/워커를 죽이지 않는다 (같은 분기의 뒤 단계만 건너뜀)
-            state[step.id] = (cur, cur_key, True, sampled)
+            state[step.id] = (cur, cur_key, True)
             emit(StepOutcome(step.id, "error", error=(str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"), seconds=time.time() - t0, skill=step.skill, parent=par))
     return outcomes
 
