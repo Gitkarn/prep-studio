@@ -1,6 +1,9 @@
+import fcntl
 import json
 import os
 import re
+import shutil
+import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -102,28 +105,42 @@ def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Pat
         source = {"path": str(src), "size": st and st.st_size, "mtime_ns": st and st.st_mtime_ns}
     out_dir.mkdir(parents=True, exist_ok=True)
     data = out_dir / f"{name or src.stem}.prep.{fmt}"
-    if unique:
-        data = unique_path(data, claim=True)
-    elif data.exists() and not overwrite:
-        raise FileExistsError(f"이미 있는 파일입니다: {data}")
-    meta, tmp = meta_path(data), data.with_name(data.name + ".tmp")
     info = {
-        "data_file": data.name, "dataset": ds["name"], "step_id": step_id,
+        "dataset": ds["name"], "step_id": step_id,
         "pipeline": res.get("pipeline") or json.loads(ws.load_pipeline(dataset_id).to_json()),
         "source": source,
         "steps": [{"id": s["step_id"], "skill": s.get("skill"), "skill_version": s.get("skill_version"), "status": s["status"],
                    "rows": s["rows"], "columns": len(s["columns"]), "warnings": s["warnings"]} for s in lineage(res["steps"], step_id)],
         "executed_at": res.get("finished_at"), "exported_at": time.time(),
     }
-    try:
+    with tempfile.TemporaryDirectory(prefix=".prep-export-", dir=out_dir) as staging:
+        tmp, tmp_meta, backup = (Path(staging) / name for name in ("data", "meta", "previous"))
         with duckdb.connect() as con:
             con.execute(f"COPY (SELECT * FROM read_parquet({qs(step['out_path'])})) TO {qs(str(tmp))} "
                         f"(FORMAT {'parquet' if fmt == 'parquet' else 'csv, HEADER'})")
-        meta.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, data)  # 메타를 먼저 써 두므로 데이터만 있고 메타가 없는 파일은 생기지 않는다
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        if unique:
-            data.unlink(missing_ok=True)  # 예약해 둔 빈 파일
-        raise
+        directory = os.open(out_dir, os.O_RDONLY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            if unique:
+                data = unique_path(data)
+            elif data.exists() and not overwrite:
+                raise FileExistsError(f"이미 있는 파일입니다: {data}")
+            meta = meta_path(data)
+            tmp_meta.write_text(json.dumps({"data_file": data.name, **info}, ensure_ascii=False, indent=2), encoding="utf-8")
+            if data.exists():
+                try:
+                    os.link(data, backup)
+                except OSError:
+                    shutil.copy2(data, backup)
+            os.replace(tmp, data)
+            try:
+                os.replace(tmp_meta, meta)
+            except BaseException:
+                if backup.exists():
+                    os.rename(backup, data)
+                else:
+                    data.unlink()
+                raise
+        finally:
+            os.close(directory)
     return {"data_path": str(data), "meta_path": str(meta)}

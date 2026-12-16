@@ -69,3 +69,28 @@ def test_export_lineage_rejects_cycle():
 
     with pytest.raises(ValueError, match="순환"):
         lineage([{"step_id": "a", "parent": "b"}, {"step_id": "b", "parent": "a"}], "a")
+
+
+@pytest.mark.parametrize("target", ["data_path", "meta_path"])
+def test_failed_overwrite_preserves_export_pair(ws, reg, cfg, mk, write_csv, tmp_path, monkeypatch, target):
+    import os
+    from pathlib import Path
+
+    ds, src, out = full_run(ws, reg, cfg, mk, write_csv)
+    step_id = out[-1].step_id
+    dest = tmp_path / "dest"
+    result = export_step(ws, ds, step_id, "csv", dest, None)
+    before = {p: p.read_bytes() for p in dest.iterdir()}
+    src.write_text("a,b\n100,200\n")
+    run_pipeline(ws, reg, ds, "full", cfg)
+    replace = os.replace
+
+    def fail_publish(old, new):
+        if Path(new) == Path(result[target]):
+            raise OSError("injected publication failure")
+        return replace(old, new)
+
+    monkeypatch.setattr(os, "replace", fail_publish)
+    with pytest.raises(OSError, match="injected"):
+        export_step(ws, ds, step_id, "csv", dest, None, overwrite=True)
+    assert {p: p.read_bytes() for p in dest.iterdir()} == before
