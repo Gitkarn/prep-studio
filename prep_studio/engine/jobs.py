@@ -49,7 +49,8 @@ def _worker(root: str, skill_dirs: list, job_id: str, dataset_id: str, mode: str
     try:
         with ws.cache_pins() as pin:
             record = {} if export else None
-            outcomes = run_pipeline(ws, reg, dataset_id, mode, DuckConfig(**cfg), on_step=on_step, pin_cache_key=pin, record=record)
+            config = DuckConfig(**cfg)
+            outcomes = run_pipeline(ws, reg, dataset_id, mode, config, on_step=on_step, pin_cache_key=pin, record=record)
             bad = [o for o in outcomes if o.status == "error"]
             if export:
                 # 갈래마다 끝 단계(리프)를 내보낸다. 선형이면 마지막 단계 하나. 실패한 갈래가 있어도 성공한 갈래는 저장한다
@@ -59,7 +60,8 @@ def _worker(root: str, skill_dirs: list, job_id: str, dataset_id: str, mode: str
                 for o in leaves:
                     if o.status in ("ok", "disabled") and o.out_path and o.out_path.suffix == ".parquet":
                         name = f"{stem}.{o.step_id}" if len(leaves) > 1 else None
-                        job["outputs"].append(export_step(ws, dataset_id, o.step_id, "parquet", None, name, unique=True, res=record)["data_path"])
+                        job["outputs"].append(export_step(ws, dataset_id, o.step_id, "parquet", None, name, unique=True,
+                                                          res=record, cfg=config)["data_path"])
             if bad:
                 more = f" (그 외 {len(bad) - 1}개 단계 실패)" if len(bad) > 1 else ""
                 saved = f" — 성공한 분기 {len(job['outputs'])}개는 저장했습니다" if job["outputs"] else ""
@@ -137,11 +139,8 @@ class JobManager:
         return j
 
     # ---- 제출
-    def submit_run(self, dataset_id: str, mode: str = "sample", *, export: bool = False, parent: str | None = None,
-                   n_files: int = 1) -> str:
+    def submit_run(self, dataset_id: str, mode: str = "sample", *, export: bool = False, parent: str | None = None) -> str:
         j = self._new("run", dataset_id=dataset_id, mode=mode, parent=parent)
-        _, cfg = compute_resources(self.cores, self.ram, n_files, self.ws.settings.memory_limit)
-        cfg = dataclasses.replace(cfg, temp_dir=str(self.ws.tmp_dir / j["id"]))
         lane = "interactive" if mode == "sample" and parent is None else "batch"
         with self._lock:
             if lane == "interactive":  # 편집용 슬롯은 하나: 지금 보는 화면의 새 요청이 이전 샘플 실행(다른 탭 포함)을 대신한다
@@ -149,7 +148,7 @@ class JobManager:
                 for old in stale:
                     self.cancel(old)
                 self._prune()
-            self._q[lane].append((j["id"], dataset_id, mode, dataclasses.asdict(cfg), export))
+            self._q[lane].append((j["id"], dataset_id, mode, export))
         return j["id"]
 
     def _prune(self) -> None:
@@ -196,15 +195,15 @@ class JobManager:
         paths = self._expand(targets)
         ok, skipped = [p for p in paths if Path(p).exists()], [{"path": p, "error": "파일이 없습니다"} for p in paths if not Path(p).exists()]
         parent = self._new("batch", dataset_id=source_dataset_id, action=action, datasets=[], skipped=skipped)
-        datasets, kids = [], []
+        datasets = []
         for p in ok:
             ds = self.ws.create_dataset(Path(p))
             self.ws.save_pipeline(ds["id"], Pipeline(pl.version, [dataclasses.replace(s) for s in pl.steps]))
             datasets.append(ds["id"])
-            if action == "copy_run":
-                kids.append(self.submit_run(ds["id"], "full", export=True, parent=parent["id"], n_files=len(ok)))
-        parent.update(datasets=datasets, children=kids, status="running" if kids else "done")
-        write_json(self._file(parent["id"]), parent)
+        with self._lock:
+            kids = [self.submit_run(ds, "full", export=True, parent=parent["id"]) for ds in datasets] if action == "copy_run" else []
+            parent.update(datasets=datasets, children=kids, status="running" if kids else "done")
+            write_json(self._file(parent["id"]), parent)
         return parent["id"]
 
     # ---- 취소 / 종료
@@ -251,11 +250,16 @@ class JobManager:
                         if j["status"] not in TERMINAL:
                             j.update(status="error", error=f"작업 프로세스가 비정상 종료되었습니다 (exit {p.exitcode})", finished_at=time.time())
                             write_json(self._file(jid), j)
+                cap = self.cap
+                running_batch = sum(lane == "batch" for lane, _ in self._running.values())
+                n = min(cap["batch"], running_batch + len(self._q["batch"])) or 1
                 for lane, q in self._q.items():
-                    while q and sum(l == lane for l, _ in self._running.values()) < self.cap[lane]:
-                        jid, ds, mode, cfg, export = q.popleft()
+                    while q and sum(l == lane for l, _ in self._running.values()) < cap[lane]:
+                        jid, ds, mode, export = q.popleft()
+                        _, cfg = compute_resources(self.cores, self.ram, n, self.ws.settings.memory_limit)
+                        cfg.temp_dir = str(self.ws.tmp_dir / jid)
                         p = self._mp.Process(target=_worker, daemon=True,
-                                             args=(str(self.ws.root), [str(d) for d in self.reg.dirs], jid, ds, mode, cfg, export))
+                                             args=(str(self.ws.root), [str(d) for d in self.reg.dirs], jid, ds, mode, dataclasses.asdict(cfg), export))
                         p.start()
                         self._running[jid] = (lane, p)
             time.sleep(0.05)

@@ -11,6 +11,7 @@ from pathlib import Path
 import duckdb
 
 from .pipeline import Pipeline, resolve_parents, with_default_load
+from .resources import DuckConfig, connect
 from .sqlutil import qs
 from .workspace import Workspace
 
@@ -79,7 +80,7 @@ def _check_fresh(ws, dataset_id, src, res, step_id, registry, expected_finished_
 
 def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Path | None, name: str | None,
                 overwrite: bool = False, *, unique: bool = False, registry=None,
-                expected_finished_at: float | None = None, res: dict | None = None) -> dict:
+                expected_finished_at: float | None = None, res: dict | None = None, cfg: DuckConfig | None = None) -> dict:
     ds = ws.get_dataset(dataset_id)
     src = Path(ds["source_path"] if res is None else res["source"]["path"])
     if res is None:
@@ -116,7 +117,7 @@ def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Pat
     }
     with tempfile.TemporaryDirectory(prefix=".prep-export-", dir=out_dir) as staging:
         tmp, tmp_meta, backup = (Path(staging) / name for name in ("data", "meta", "previous"))
-        with duckdb.connect() as con:
+        with (duckdb.connect() if cfg is None else connect(cfg)) as con:
             con.execute(f"COPY (SELECT * FROM read_parquet({qs(step['out_path'])})) TO {qs(str(tmp))} "
                         f"(FORMAT {'parquet' if fmt == 'parquet' else 'csv, HEADER'})")
         directory = os.open(out_dir, os.O_RDONLY)
