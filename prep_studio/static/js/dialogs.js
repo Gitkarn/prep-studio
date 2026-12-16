@@ -165,6 +165,7 @@ async function renderJobs() {
 // 카드의 '저장' 버튼은 그 카드만 체크된 채로 이 창을 연다.
 export function openExport(preselect) {
   const S = X.S; if (!S.dataset) return X.toast("먼저 데이터셋을 선택하세요");
+  const datasetId = S.active, expectedFinishedAt = S.full.finished_at;
   // 내보내기는 마지막 '전체 실행' 결과를 쓴다 (샘플 실행이 그 뒤에 있었어도). 그 뒤 바뀐 단계는 다시 전체 실행해야 한다
   const rows = X.view().map((it, i) => ({ it, i, o: it.fullOutcome, reason: it.exportWhy })).filter(({ it }) => !it.raw);
   const ok = rows.filter((r) => !r.reason);
@@ -210,7 +211,7 @@ export function openExport(preselect) {
     const run = async (x, overwrite) => {
       x.msg.className = "export-msg"; x.msg.textContent = "저장 중…";
       try {
-        const r = await post(`/datasets/${S.active}/export`, { step_id: x.it.id, format: x.fmt.value, dir: x.dir.value || null, name: x.nm.value || null, overwrite });
+        const r = await post(`/datasets/${datasetId}/export`, { step_id: x.it.id, expected_finished_at: expectedFinishedAt, format: x.fmt.value, dir: x.dir.value || null, name: x.nm.value || null, overwrite });
         x.msg.className = "export-msg ok-text"; x.msg.textContent = `저장됨: ${r.data_path}`; return true;
       } catch (e) {
         x.msg.className = "export-msg err-text"; x.msg.textContent = e.message;

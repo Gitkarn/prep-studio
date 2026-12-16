@@ -173,3 +173,33 @@ def test_pipeline_put_rejects_implicit_loader_id_collision(client, write_csv):
     assert "중복" in response.json()["detail"][0]
     assert client.get(path).json()["steps"] == []
     assert client.put(path, json={"steps": [{"id": "load-auto", "skill": "load-delimited"}]}).status_code == 200
+
+
+@pytest.mark.parametrize("changed", ["pipeline", "source", "relink", "run", "other_branch"])
+def test_export_checks_current_source_and_selected_lineage(client, write_csv, changed):
+    src = write_csv("stale.csv", "a\n1\n")
+    ds = mkds(client, src, [("sort", {"by": [{"column": "a"}]})])
+    path = f"/api/datasets/{ds}"
+    pipeline = client.get(f"{path}/pipeline").json()
+    pipeline["steps"].append({"id": "other", "skill": "columns", "parent": "load-auto"})
+    assert client.put(f"{path}/pipeline", json=pipeline).status_code == 200
+    assert wait_job(client, client.post(f"{path}/run", json={"mode": "full"}).json()["job_id"])["status"] == "done"
+    finished = client.get(path).json()["full_outcomes"]["finished_at"]
+    body = {"step_id": "s0"}
+    if changed == "pipeline":
+        pipeline["steps"][0]["enabled"] = False
+        assert client.put(f"{path}/pipeline", json=pipeline).status_code == 200
+    elif changed == "source":
+        src.write_text("a\n100\n")
+    elif changed == "relink":
+        client.post(f"{path}/relink", json={"path": str(write_csv("relinked.csv", "a\n1\n"))})
+    elif changed == "run":
+        body["expected_finished_at"] = finished
+        assert wait_job(client, client.post(f"{path}/run", json={"mode": "full"}).json()["job_id"])["status"] == "done"
+    else:
+        pipeline["steps"][1]["enabled"] = False
+        assert client.put(f"{path}/pipeline", json=pipeline).status_code == 200
+    response = client.post(f"{path}/export", json=body)
+    assert response.status_code == (200 if changed == "other_branch" else 400), response.text
+    if changed != "other_branch":
+        assert "전체 실행" in response.json()["detail"]

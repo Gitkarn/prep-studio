@@ -2,10 +2,12 @@ import json
 import os
 import re
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import duckdb
 
+from .pipeline import Pipeline, resolve_parents, with_default_load
 from .sqlutil import qs
 from .workspace import Workspace
 
@@ -47,13 +49,41 @@ def meta_path(data: Path) -> Path:
     return data.with_name(data.name + ".json")
 
 
+def _pipeline_lineage(pipeline, src, registry, step_id):
+    steps = with_default_load(pipeline, src, registry).steps
+    return lineage([{**asdict(s), "step_id": s.id, "parent": parent}
+                    for s, parent in zip(steps, resolve_parents(steps))], step_id)
+
+
+def _check_fresh(ws, dataset_id, src, res, step_id, registry, expected_finished_at):
+    stale = "전체 실행 뒤 설정·원본이 바뀌었거나 새 결과가 있습니다. 다시 전체 실행하거나 내보내기 창을 다시 여세요"
+    if expected_finished_at is not None and res.get("finished_at") != expected_finished_at:
+        raise ValueError(stale)
+    try:
+        st = src.stat()
+        current = ws.load_pipeline(dataset_id)
+        previous = Pipeline.from_json(json.dumps(res["pipeline"]))
+        before = _pipeline_lineage(previous, src, registry, step_id)
+        after = _pipeline_lineage(current, src, registry, step_id)
+    except (OSError, KeyError) as e:
+        raise ValueError(stale) from e
+    source = {"path": str(src), "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    recorded = lineage(res["steps"], step_id) if any(s["step_id"] == step_id for s in res["steps"]) else []
+    if (res.get("source") != source or current.version != previous.version or not after or before != after
+            or [s["step_id"] for s in after] != [s["step_id"] for s in recorded]):
+        raise ValueError(stale)
+
+
 def export_step(ws: Workspace, dataset_id: str, step_id: str, fmt: str, dir: Path | None, name: str | None,
-                overwrite: bool = False, *, unique: bool = False) -> dict:
+                overwrite: bool = False, *, unique: bool = False, registry=None,
+                expected_finished_at: float | None = None) -> dict:
     ds = ws.get_dataset(dataset_id)
     src = Path(ds["source_path"])
     res = ws.load_outcomes(dataset_id, "full")
     if res.get("mode") != "full":
         raise ValueError("전체 실행 결과가 없습니다. 먼저 '전체 실행'을 하세요 (샘플 결과는 내보낼 수 없습니다)")
+    if registry is not None:
+        _check_fresh(ws, dataset_id, src, res, step_id, registry, expected_finished_at)
     step = next((s for s in res["steps"] if s["step_id"] == step_id), None)
     if not step or step["status"] not in ("ok", "disabled") or not step["out_path"] or not step["out_path"].endswith(".parquet"):
         raise ValueError(f"단계 '{step_id}'의 표 결과가 없습니다")

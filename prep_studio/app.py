@@ -58,6 +58,7 @@ class ExportIn(BaseModel):
     dir: str | None = None
     name: str | None = None
     overwrite: bool = False
+    expected_finished_at: float | None = None
 
 
 class BatchIn(BaseModel):
@@ -278,7 +279,8 @@ def create_app(home: Path | None = None) -> FastAPI:
     def export(id: str, body: ExportIn):
         ds_or_404(id)
         try:
-            return export_step(ws, id, body.step_id, body.format, Path(body.dir) if body.dir else None, body.name, body.overwrite)
+            return export_step(ws, id, body.step_id, body.format, Path(body.dir) if body.dir else None, body.name,
+                               body.overwrite, registry=reg, expected_finished_at=body.expected_finished_at)
         except FileExistsError as e:
             raise HTTPException(409, str(e))
         except (ValueError, KeyError) as e:
