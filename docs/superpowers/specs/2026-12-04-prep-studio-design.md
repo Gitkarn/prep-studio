@@ -196,7 +196,7 @@
 
 ## 10. 저장소
 
-- GitHub: `Gitkarn/prep-studio` (public, MIT). 로컬: `/home/zero557/projects/prep-studio`.
+- GitHub: `Gitkarn/prep-studio` (public, MIT).
 - `.gitignore`: `.venv/`, `__pycache__/`, `workspace/`, `.env`, `.omc/`, `*:Zone.Identifier`. (ts-studio-pro와 달리 `docs/`는 커밋한다.)
 - README(한국어): 실행 방법, 스킬 추가 방법, 일괄 실행, 보안 주의(로컬 전용·사용자 스킬은 신뢰하는 코드만).
 
