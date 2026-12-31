@@ -245,6 +245,23 @@ const assert = (c, m) => { if (!c) throw new Error("FAIL: " + m); console.log("o
     await page.locator('.skill-item[data-skill-id="drop-duplicates"]').click();
     assert(await page.locator('.card[data-step-id="s2"]').count() === 1, "새 단계는 지운 단계의 id(옛 결과)를 재사용하지 않음");
     await page.click("#btn-mode");
+    // ---- 여러 파일 끌어다 놓기: 실제 OS 드롭과 같은 CDP 이벤트로, 점선 칸이 아닌 창 위쪽에 놓는다
+    const nTabs = await page.locator("#dataset-tabs .tab").count();
+    await page.click("#btn-add-file");
+    const h2 = await page.locator("dialog h2").boundingBox(), cdp = await page.context().newCDPSession(page);
+    for (const type of ["dragEnter", "dragOver", "drop"])
+      await cdp.send("Input.dispatchDragEvent", { type, x: h2.x + 5, y: h2.y + 5, data: { items: [], files: [csv, ...others], dragOperationsMask: 1 } });
+    await page.waitForFunction((n) => document.querySelectorAll("#dataset-tabs .tab").length === n, nTabs + 3, { timeout: 15000 });
+    assert(await page.locator("dialog").count() === 0, "파일 3개를 창에 한 번에 끌어다 놓아 모두 추가");
+    // ---- 모두 닫기: 취소하면 그대로, 확인하면 전부 닫히고 원본은 남는다
+    await page.click("#btn-close-all"); await page.locator("dialog").getByRole("button", { name: "취소" }).click();
+    assert((await api("GET", "/datasets")).length === nTabs + 3, "모두 닫기 취소: 변화 없음");
+    await page.locator('.skill-item[data-skill-id="drop-duplicates"]').click();  // 저장 대기 중인 편집이 있는 상태에서 닫는다
+    await page.click("#btn-close-all"); await page.locator("dialog button.primary", { hasText: "모두 닫기" }).click();
+    await page.waitForSelector("#toast:has-text('닫았습니다')"); await sleep(900);
+    assert(await page.locator("#dataset-tabs .tab, #cards .card").count() === 0 && (await api("GET", "/datasets")).length === 0, "모두 닫기: 탭·카드·데이터셋이 모두 비워짐");
+    assert((await page.textContent("#mode-badge")) === "" && await page.locator("#btn-cancel-run, #btn-close-all").filter({ visible: true }).count() === 0, "모두 닫은 뒤 이전 실행 상태가 남지 않음");
+    assert((await page.textContent("#toast")).includes("닫았습니다") && fs.existsSync(csv) && fs.readdirSync(path.join(home, "ws", "uploads")).length === 0, "오류 알림 없음, 원본 유지, 업로드 사본 삭제");
     assert(errors.length === 0, "페이지 오류 없음 " + errors.join("|"));
   } finally { await browser?.close(); srv.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 })().catch((e) => { console.error(e.message); srv.kill(); process.exit(1); });

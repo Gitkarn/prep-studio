@@ -45,18 +45,27 @@ function openAddFile() {
         }
       } catch (e) { X.toast(e.message); }
     };
-    const drop = el("div", "dropzone", "여기에 파일을 끌어다 놓으면 업로드합니다 (큰 파일은 위의 경로 연결을 권장)");
-    drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-    drop.ondragleave = () => drop.classList.remove("over");
-    drop.ondrop = async (e) => {
+    const dropText = "여러 파일을 이 창에 한 번에 끌어다 놓으면 모두 추가합니다 (업로드 사본 생성, 큰 파일은 위의 경로 연결을 권장)";
+    const drop = el("div", "dropzone", dropText);
+    let uploading = false;
+    d.ondragover = (e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); drop.classList.add("over"); } };
+    d.ondragleave = (e) => { if (!d.contains(e.relatedTarget)) drop.classList.remove("over"); };
+    d.ondrop = async (e) => {
+      if (!e.dataTransfer.types.includes("Files")) return;
       e.preventDefault(); drop.classList.remove("over");
+      if (uploading) return X.toast("업로드가 끝난 뒤 다시 놓아 주세요");
+      const files = [...e.dataTransfer.files], failed = [];  // await 뒤에는 브라우저가 dataTransfer를 비울 수 있어 먼저 복사한다
       let last;
-      for (const f of e.dataTransfer.files) {
+      uploading = true;
+      for (const [i, f] of files.entries()) {
+        drop.textContent = `업로드 중 ${i + 1}/${files.length}: ${f.name}`;
         const fd = new FormData(); fd.append("file", f);
         try { const r = await fetch("/api/datasets/upload", { method: "POST", body: fd }); if (!r.ok) throw new Error((await r.json()).detail); last = await r.json(); }
-        catch (err) { X.toast(`${f.name}: ${err.message}`); }
+        catch (err) { failed.push(`${f.name}: ${err.message}`); }
       }
-      if (last) { close(); await X.reloadDatasets(last.id); }
+      uploading = false; drop.textContent = dropText;
+      try { if (last) { close(); await X.reloadDatasets(last.id); } } catch (err) { failed.push(err.message); }
+      if (failed.length) X.toast(`추가하지 못한 파일 ${failed.length}개 — ${failed.join(" / ")}`, 10000);
     };
     const rec = el("div", "browser"); rec.hidden = true;
     get("/recent").then((r) => { if (r.length) { rec.hidden = false; rec.append(el("div", "cur", "최근 파일")); r.slice(0, 8).forEach((x) => rec.append(btn(`${x.name} — ${x.path}`, () => add(x.path)))); } });

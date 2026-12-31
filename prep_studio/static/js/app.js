@@ -1,4 +1,4 @@
-import { get, post, put } from "./api.js";
+import { del, get, post, put } from "./api.js";
 import { addAfter, branchCopy, childrenOf, compact, defaultParams, dfsOrder, expand, fmtCount, insertIndex, layoutTree, moveChain, moveSubtree, newStepId, orderErrors, removeFrom, staleIds } from "./logic.js";
 import { renderCards, refreshCards, setAllCollapsed } from "./cards.js";
 import { renderGraph, setActiveNode } from "./graph.js";
@@ -209,6 +209,23 @@ ctx.actions.clearAll = async () => {
   S.pipeline.steps = []; S.selected = null; S.attach = null; commit();
   undoToast(`단계 ${n}개를 모두 삭제했습니다`);
 };
+// 작업 파일 모두 닫기: 탭 하나를 삭제할 때와 같은 API를 파일마다 부른다
+async function closeAllDatasets() {
+  const ids = S.datasets.map((d) => d.id);
+  if (!ids.length) return;
+  if (!(await confirmBox(`작업 파일 ${ids.length}개를 모두 닫을까요? 원본 파일과 내보낸 결과는 그대로 남지만, 각 파일의 전처리 단계·캐시·업로드 사본은 삭제되며 되돌릴 수 없습니다. 실행 중인 작업은 중지합니다.`, "모두 닫기"))) return;
+  const btn = document.getElementById("btn-close-all"), failed = [];
+  btn.disabled = true;
+  try {
+    await flushPending({ run: false });  // 대기 중인 저장이 삭제된 데이터셋으로 가지 않게 먼저 끝낸다
+    for (const j of await get("/jobs")) if (ids.includes(j.dataset_id) && ["queued", "running"].includes(j.status)) await post(`/jobs/${j.id}/cancel`);
+    S.active = null;  // 진행 중이던 실행 루프가 화면을 더 건드리지 않게 한다
+    for (const id of ids) { try { await del(`/datasets/${id}`); } catch (e) { if (e.status !== 404) failed.push(e.message); } }
+    await reloadDatasets();
+    toast(failed.length ? `닫지 못한 파일 ${failed.length}개: ${failed[0]}` : `작업 파일 ${ids.length}개를 닫았습니다`);
+  } catch (e) { toast(e.message); }
+  finally { btn.disabled = false; }
+}
 ctx.actions.exportStep = (id) => openExport([id]);
 ctx.actions.attachHere = (id) => { S.attach = S.attach === id ? null : id; S.selected = id; refreshStatus(); };
 ctx.actions.moveStep = (id, d) => {
@@ -271,6 +288,7 @@ export async function runNow(mode) {
 // ---- 데이터셋
 function renderTabs() {
   const host = document.getElementById("dataset-tabs"); host.replaceChildren();
+  document.getElementById("btn-close-all").hidden = !S.datasets.length;
   for (const d of S.datasets) {
     const on = d.id === S.active, item = document.createElement("div");
     item.className = `tab-item${on ? " active" : ""}${d.linked === false ? " unlinked" : ""}`;
@@ -303,7 +321,9 @@ export async function reloadDatasets(selectId) {
   if (selectId || !S.datasets.some((d) => d.id === S.active)) {
     const id = selectId || S.datasets[0]?.id;
     if (id) return loadDataset(id);
-    S.active = null; S.dataset = null; renderTabs(); renderStructure();
+    Object.assign(S, { active: null, dataset: null, pipeline: { version: 1, steps: [] }, selected: null, attach: null, job: null });
+    applyResults({ outcomes: { mode: null, steps: [] } }); resetHistory();
+    renderTabs(); renderStructure();
   } else renderTabs();
 }
 
@@ -328,6 +348,7 @@ async function init() {
   sel.value = document.documentElement.dataset.theme;
   sel.onchange = () => { document.documentElement.dataset.theme = sel.value; localStorage.setItem("prep-theme", sel.value); };
   document.getElementById("btn-clear-all").onclick = () => ctx.actions.clearAll();
+  document.getElementById("btn-close-all").onclick = closeAllDatasets;
   document.getElementById("btn-collapse-all").onclick = () => setAllCollapsed(true);
   document.getElementById("btn-expand-all").onclick = () => setAllCollapsed(false);
   document.getElementById("btn-mode").onclick = () => { S.mode = S.mode === "sample" ? "full" : "sample"; refreshStatus(); if (S.mode === "sample") runNow("sample"); };
